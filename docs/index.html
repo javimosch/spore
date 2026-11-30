@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>spore: a small Linux VM supervisor in MFL</title>
+<meta name="description" content="A learning project: a small KVM virtual machine supervisor written in MFL. No security claim.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>
+:root{--bg:#f4fbf6;--card:#fff;--fg:#14201b;--mute:#4d6157;--line:#d3e6da;--acc:#1d7a52;--warn:#8a5a00;--warnbg:#fff4dc}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1713;--card:#17231d;--fg:#eaf5ee;--mute:#a3bbb0;--line:#26382f;--acc:#8fe0b4;--warn:#f2b84b;--warnbg:#2a2312}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,sans-serif}
+main{max-width:860px;margin:0 auto;padding:24px 16px 64px}
+header{text-align:center;padding:32px 0 8px}
+h1{font-size:3rem;margin:.2em 0 0;line-height:1.1}
+h2{margin:2.2em 0 .6em;font-size:1.35rem}
+.lead{font-size:1.2rem;color:var(--mute);margin:.5em auto;max-width:34em}
+.warn{background:var(--warnbg);border:1px solid var(--warn);color:var(--warn);border-radius:10px;padding:12px 16px;margin:24px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.card h3{margin:0 0 4px;font-size:1rem;color:var(--acc)}
+.card p{margin:0}
+pre{background:#14201b;color:#eaf5ee;border-radius:12px;padding:16px;overflow-x:auto;font-size:.9rem}
+code{font-family:ui-monospace,monospace}
+.pair{border-left:4px solid var(--acc);padding:4px 16px;font-size:1.15rem}
+footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid var(--line);padding-top:16px}
+</style>
+</head>
+<body>
+<main>
+<header>
+<img src="icon.svg" width="128" height="128" alt="spore icon">
+<h1>spore</h1>
+<p class="lead">A small Linux virtual machine supervisor written in MFL, on KVM, with a C bridge for the system calls.</p>
+</header>
+<div class="warn"><strong>A low-level learning project, not a product.</strong> No security claim: it is not a proven isolation boundary. “spore” is a working name.</div>
+<p class="pair"><code>cell</code> shares the host’s kernel. spore brings its own.</p>
+<h2>What it does today</h2>
+<div class="grid">
+<div class="card"><h3>One guest, one vCPU</h3><p>Linux with a 16550 serial console.</p></div>
+<div class="card"><h3>Virtio disk</h3><p>A block device for the guest.</p></div>
+<div class="card"><h3>Virtio network card</h3><p>Its network ends in the supervisor: ARP, ping, a UDP echo, and a reset for TCP.</p></div>
+<div class="card"><h3>No internet yet</h3><p>No DNS and no host socket. Outbound access is being designed.</p></div>
+</div>
+<h2>What was checked, and where</h2>
+<p><strong>From this repo, 2026-11-30:</strong> the small-guest protocol, device, flood and repeated-boot tests passed (111 cases, one disposable container, machin 0.148.0).</p>
+<p><strong>Earlier experiments with the same program source:</strong> booting stock Ubuntu Linux 6.8, ext4 data surviving a reboot and a killed supervisor, and Docker running a local container in the guest with no network. <strong>These have not been rerun from this repo.</strong> Power loss was not tested.</p>
+<h2>Build and test</h2>
+<p>Linux x86-64, <code>machin</code>, a C compiler, <code>as</code>, <code>ld</code>, <code>objcopy</code>, <code>nm</code>, Python 3. The tests need <code>/dev/kvm</code>: run them in a disposable environment.</p>
+<pre><code>./build.sh
+tests/test.py build frames    # 69 cases
+tests/test.py build device    # 40 cases
+tests/test.py build flood
+tests/test.py build cycles</code></pre>
+<footer>MFL is the language of <a href="https://github.com/javimosch/machin" style="color:var(--acc)">machin</a>.</footer>
+</main>
+</body>
+</html>

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.svg" width="112" alt="spore icon"></p>
+
 # spore (working name)
 
 A small Linux KVM virtual machine supervisor written in MFL
