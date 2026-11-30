@@ -8,7 +8,7 @@ calls. The pair to `cell`: **cell shares the host's kernel; spore brings its own
 
 **A low-level learning project, not a product. No security claim:** it is not a
 proven isolation boundary. The name is a working name; trademark, domain and
-package names are not checked. **No license has been chosen yet.**
+package names are not checked. [MIT license](LICENSE).
 
 [Project page](https://javimosch.github.io/spore/) ·
 [cell](https://github.com/javimosch/cell)
