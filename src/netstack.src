@@ -32,6 +32,29 @@ func d_tcp_reset_ignored() (n) { n = 22 }
 func d_reply_queue_full() (n) { n = 23 }
 func d_count() (n) { n = 24 }
 
+// not a drop: a checked TCP segment for an allowed address
+func d_connection() (n) { n = 100 }
+
+// the allow list in raw memory: a count, then (guest ip, port, target) entries
+func allow_ip(allow, ip) (yes) {
+    yes = false
+    if allow == 0 { return }
+    i := 0
+    for i < peek_u64(allow, 0) {
+        if peek_u64(allow, 8 + i * 24) == ip { yes = true  return }
+        i = i + 1
+    }
+}
+func allow_target(allow, ip, port) (which) {
+    which = -1
+    if allow == 0 { return }
+    i := 0
+    for i < peek_u64(allow, 0) {
+        if peek_u64(allow, 8 + i * 24) == ip && peek_u64(allow, 16 + i * 24) == port { which = peek_u64(allow, 24 + i * 24)  return }
+        i = i + 1
+    }
+}
+
 func drop_name(i) (s) {
     names := "- runt oversize not_our_mac spoofed_mac ipv6 other_ethertype bad_arp arp_other_address ip_bad_header ip_options ip_bad_length ip_bad_checksum ip_fragment other_destination spoofed_source other_protocol icmp_bad icmp_not_echo udp_bad_length udp_bad_checksum tcp_bad tcp_reset_ignored reply_queue_full"
     s = split(names, " ")[i]
@@ -90,7 +113,9 @@ func eth_header(out, kind) {
 }
 
 // Ethernet and IPv4 headers for a payload already at out+34; returns the length
-func ip_header(out, proto, n) (length) {
+func ip_header(out, proto, n) (length) { length = ip_header_from(out, proto, n, sup_ip()) }
+
+func ip_header_from(out, proto, n, src) (length) {
     eth_header(out, 0x0800)
     poke_u8(out, 14, 0x45)
     poke_u8(out, 15, 0)
@@ -100,7 +125,7 @@ func ip_header(out, proto, n) (length) {
     poke_u8(out, 22, 64)
     poke_u8(out, 23, proto)
     put16(out, 24, 0)
-    put32(out, 26, sup_ip())
+    put32(out, 26, src)
     put32(out, 30, guest_ip())
     put16(out, 24, finish_sum(add_words(0, out, 14, 20)))
     length = 34 + n
@@ -166,13 +191,21 @@ func udp(f, n, out) (length, why) {
     length = ip_header(out, 17, n)
 }
 
-// there is no TCP service: a well formed segment is answered with a reset
+func tcp_checked(f, n) (ok) {
+    ok = false
+    if n < 20 { return }
+    head := (peek_u8(f, 46) >> 4) * 4
+    ok = head >= 20 && head <= n && finish_sum(add_words(pseudo(guest_ip(), be32(f, 30), 6, n), f, 34, n)) == 0
+}
+
+// there is no TCP service: a well formed segment is answered with a reset from
+// the address it was sent to
 func tcp(f, n, out) (length, why) {
     length = 0
     why = 0
-    if n < 20 { why = d_tcp_bad()  return }
+    if tcp_checked(f, n) == false { why = d_tcp_bad()  return }
+    self := be32(f, 30)
     head := (peek_u8(f, 46) >> 4) * 4
-    if head < 20 || head > n || finish_sum(add_words(pseudo(guest_ip(), sup_ip(), 6, n), f, 34, n)) != 0 { why = d_tcp_bad()  return }
     flags := peek_u8(f, 47)
     if (flags & 4) != 0 { why = d_tcp_reset_ignored()  return }
     seq := 0
@@ -191,11 +224,11 @@ func tcp(f, n, out) (length, why) {
     poke_u8(out, 47, out_flags)
     put32(out, 48, 0)
     put16(out, 52, 0)
-    put16(out, 50, finish_sum(add_words(pseudo(sup_ip(), guest_ip(), 6, 20), out, 34, 20)))
-    length = ip_header(out, 6, 20)
+    put16(out, 50, finish_sum(add_words(pseudo(self, guest_ip(), 6, 20), out, 34, 20)))
+    length = ip_header_from(out, 6, 20, self)
 }
 
-func ipv4(f, n, out) (length, why) {
+func ipv4(f, n, out, allow) (length, why) {
     length = 0
     why = 0
     if n < 34 || (peek_u8(f, 14) >> 4) != 4 || (peek_u8(f, 14) & 15) < 5 { why = d_ip_bad_header()  return }
@@ -205,6 +238,14 @@ func ipv4(f, n, out) (length, why) {
     if total < 20 || total > n - 14 { why = d_ip_bad_length()  return }
     if finish_sum(add_words(0, f, 14, 20)) != 0 { why = d_ip_bad_checksum()  return }
     if (be16(f, 20) & 0x3fff) != 0 { why = d_ip_fragment()  return }
+    // TCP to an allowed address goes to a connection; everything else below is
+    // as if there were no list
+    if peek_u8(f, 23) == 6 && allow_ip(allow, be32(f, 30)) {
+        if be32(f, 26) != guest_ip() { why = d_spoofed_source() }
+        else if tcp_checked(f, total - 20) == false { why = d_tcp_bad() }
+        else { why = d_connection() }
+        return
+    }
     // nothing is forwarded: any other destination ends here
     if be32(f, 30) != sup_ip() { why = d_other_destination()  return }
     if be32(f, 26) != guest_ip() { why = d_spoofed_source()  return }
@@ -218,7 +259,7 @@ func ipv4(f, n, out) (length, why) {
 
 // respond reads the n-byte frame at f. It writes a reply at out and returns its
 // length, or returns 0 and why the frame was dropped.
-func respond(f, n, out) (length, why) {
+func respond(f, n, out, allow) (length, why) {
     length = 0
     why = 0
     if n < 14 { why = d_runt()  return }
@@ -229,6 +270,6 @@ func respond(f, n, out) (length, why) {
     dst := be48(f, 0)
     if dst != sup_mac() && (dst != 0xffffffffffff || kind != 0x0806) { why = d_not_our_mac()  return }
     if kind == 0x0806 { length, why = arp(f, n, out) }
-    else if kind == 0x0800 { length, why = ipv4(f, n, out) }
+    else if kind == 0x0800 { length, why = ipv4(f, n, out, allow) }
     else { why = d_other_ethertype() }
 }

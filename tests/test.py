@@ -181,12 +181,20 @@ def broken(name, prog, words):
     check(name, prog, status="bad_device_use", detail=words)
 
 if group == "frames":
-    # the binary has no way to reach a network
-    socket_names = r" (socket|socketpair|connect|bind|listen|accept4?|send|sendto|sendmsg|sendmmsg|recv|recvfrom|recvmsg|recvmmsg|getaddrinfo|gethostbyname2?)(@|$)"
-    syms = subprocess.run(["nm", "-D", "--undefined-only", b + "/spore"], capture_output=True, text=True, check=True).stdout
-    found = [m.group(1) for line in syms.splitlines() for m in [re.search(socket_names, line)] if m]
-    if found or "pthread_create" not in syms:
-        fail("no-socket-imports", "socket functions imported: %r" % found)
+    # without --tcp-allow, nothing asks the host's network for anything (spore
+    # imports socket functions for allowed connections, so a trace is the check)
+    trace = os.path.join(tmp.name, "strace")
+    calls = "socket,socketpair,connect,bind,listen,accept,accept4,sendto,sendmsg,sendmmsg,recvfrom,recvmsg,recvmmsg"
+    frame = tcp(flags=2, dst=bytes([192, 0, 2, 1]))
+    other = udp(b"not the echo port", dport=9)
+    first = netpeer.answer(other)
+    # (the SYN is dropped; the datagram and the ping are answered)
+    code, j, out = run("no-network-calls", Prog().init().post_rx(3).send(frame).send(other).send(PROBE).got(0, len(first)).got(1, len(netpeer.answer(PROBE))),
+                       wrap=["strace", "-f", "-o", trace, "-e", "trace=" + calls + ",clone,clone3,openat"], cap=20, timeout_ms=15000)
+    lines = open(trace).read().splitlines()
+    used = [l for l in lines if re.search(r"\b(%s)\(" % calls.replace(",", "|"), l)]
+    if code != 0 or not any("openat(" in l and "/dev/kvm" in l for l in lines) or used or any("/dev/net" in l for l in lines):
+        fail("no-network-calls", "exit %d, network calls %r" % (code, used[:3]), j)
     count += 1
     bridge = "".join(open(os.path.join(here, p)).read() for p in ("../bridge.h", "../bridge/disk.h", "../bridge/linux.h", "../bridge/smp.h", "../bridge/boot.h", "../bridge/core.h"))
     if re.search(r"\b(socket|connect|sendto|sendmsg|bind)\s*\(|/dev/net|sys/socket", bridge):

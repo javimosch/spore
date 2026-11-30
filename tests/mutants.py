@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Plant one bug at a time in a copy of the repo; the tests must fail at the
 named case.
-usage: mutants.py net|disk|serial FIRST LAST (half open)
-       mutants.py leak WORK nm|trace|canary   (the planted network leak; WORK is
-                                              the network work directory)"""
+usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
+       mutants.py tcp-linux WORK FIRST LAST
+       mutants.py leak WORK frames|trace|canary
+           the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
+       mutants.py leak-unlisted WORK trace|canary
+           the leak that connects to something NOT listed (WORK: tcp work directory)"""
 import concurrent.futures, os, shutil, subprocess, sys, tempfile
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # THE LEAK: copies the payload of UDP datagrams (other than echo) to a TCP
@@ -74,11 +77,40 @@ SERIAL = [  # name, file, original, planted, case that must fail
  ("wrong data selector", "vmm.src", 'flat_segment(sregs, "sregs.ds", 0x18, 3)', 'flat_segment(sregs, "sregs.ds", 0x10, 3)', "entry-state"),
 ]
 
+TCP = [  # name, file, original, planted, segment case that must fail
+ ("wrong acknowledgment number", "tcp.src", "n = tcp_header(c, out, seq, tg(c, tf_rcv_nxt()), flags, wnd, false)", "n = tcp_header(c, out, seq, tg(c, tf_rcv_nxt()) + 1, flags, wnd, false)", "data-is-acknowledged"),
+ ("wrong TCP checksum sent", "netdev.src", "put16(d.frame_out, 50, finish_sum(add_words(pseudo(rip, guest_ip(), 6, n), d.frame_out, 34, n)))", "put16(d.frame_out, 50, finish_sum(add_words(pseudo(rip, guest_ip(), 6, n), d.frame_out, 34, n)) ^ 1)", "handshake"),
+ ("guest reset closes the host side cleanly", "relay.src", "        if clean == false {\n", "        if false {\n", "exact-reset-reaches-the-host-as-a-reset"),
+ ("host error read as end of stream", "relay.src", "        if payload == 1 {\n", "        if payload >= 1 {\n", "host-reset-reaches-the-guest-as-a-reset"),
+ ("no retransmission", "tcp.src", "    ts(c, tf_snd_nxt(), tg(c, tf_snd_una()))\n    if st == ts_syn_rcvd()", "    if st == ts_syn_rcvd()", "lost-acknowledgment-is-retransmitted"),
+ ("guest window ignored", "tcp.src", "usable := tg(c, tf_snd_wnd()) - seq_diff(snd, tg(c, tf_snd_una()))", "usable := 65535", "closed-window-is-probed-and-reopens"),
+ ("unlisted port allowed", "netstack.src", "peek_u64(allow, 8 + i * 24) == ip && peek_u64(allow, 16 + i * 24) == port", "peek_u64(allow, 8 + i * 24) == ip", "unlisted-port-is-reset"),
+ ("sequence check removed", "tcp.src", "        if fits == false && again == false {\n", "        if false {\n", "unacceptable-segment-cannot-acknowledge"),
+ ("data for unsent acknowledgment kept", "tcp.src", "    if tcp_process_ack(c, ack, wnd, now) == false { return }\n", "    _ := tcp_process_ack(c, ack, wnd, now)\n", "ack-of-unsent-data-drops-the-segment"),
+ ("any reset number accepted", "tcp.src", "        if at == 0 {\n", "        if at >= 0 {\n", "reset-inside-the-window-is-challenged"),
+]
+TCP_LINUX = [  # name, file, original, planted, command, words the failure must hold
+ ("half-close shuts both directions", "relay.src", '_ := sock_shutdown(fd, "write")', '_ := sock_shutdown(fd, "both")', ["tests/tcp/run.py", "guest-half:0:300000"], "guest-half"),
+ ("connection never freed", "relay.src", "        ks(sk, slot, kf_started(), 0)\n        tcp_release(c)\n", "", ["tests/tcp/cases.py", "reuse"], "FAIL reuse:"),
+]
+# connects, on loopback, to whatever port the guest asked for although it is not
+# listed: nothing can leave the host
+UNLISTED = ("netdev.src", "        which := allow_target(d.allow, rip, rport)\n", """        which := allow_target(d.allow, rip, rport)
+        if which < 0 {
+            stray := dial("127.0.0.1", rport)
+            if stray >= 0 {
+                _ := write(stray, "unlisted")
+                close(stray)
+            }
+        }
+""")
+
 # one shape for all three: name, file, original, planted, test script, group, case
 SETS = {
     "net": [(n, f, o, p, "tests/test.py", g, c) for n, f, o, p, g, c in NET],
     "disk": [(n, f, o, p, "tests/disk/test.py", g, c) for n, f, o, p, c, g in DISK],
     "serial": [(n, f, o, p, "tests/serial/test.py", None, c) for n, f, o, p, c in SERIAL],
+    "tcp": [(n, f, o, p, "tests/tcp/segments.py", c, c) for n, f, o, p, c in TCP],
 }
 
 def copy_with(d, f, old, new):
@@ -118,18 +150,44 @@ def leak(work, how):
     work = os.path.abspath(work)
     with tempfile.TemporaryDirectory() as d:
         t = copy_with(d, *LEAK)
-        if how == "nm":
-            cmd, want = [sys.executable, "-B", "tests/test.py", d + "/out", "frames"], "FAIL no-socket-imports:"
+        if how == "frames":
+            cmd, want = [sys.executable, "-B", "tests/test.py", d + "/out", "frames"], "FAIL no-network-calls:"
         else:
             cmd, want = [sys.executable, "-B", "tests/linux/ntest.py", work, d + "/out", how], "FAIL %s:" % how
         code, line = run(cmd, t, 27)
-        word = {"nm": "socket", "trace": "network calls [", "canary": "A CANARY HEARD"}[how]
+        word = {"frames": "network calls [", "trace": "network calls [", "canary": "A CANARY HEARD"}[how]
         ok = code != 0 and line.startswith(want) and word in line
         print("%-7s planted leak, seen by %s: %s" % ("caught" if ok else "MISSED", how, line[:230]))
         sys.exit(0 if ok else 1)
 
+def leak_unlisted(work, how):
+    with tempfile.TemporaryDirectory() as d:
+        t = copy_with(d, *UNLISTED)
+        r = subprocess.run([sys.executable, "-B", "tests/tcp/evidence.py", os.path.abspath(work), d + "/out", how], cwd=t, capture_output=True, text=True, timeout=27)
+        text = (r.stdout + r.stderr).strip()
+        word = {"trace": "FAIL trace:", "canary": "A CANARY HEARD"}[how]
+        ok = r.returncode != 0 and word in text and (how != "trace" or "unlisted" in text or "connect(" in text)
+        print("%-7s unlisted-connect leak, seen by %s: %s" % ("caught" if ok else "MISSED", how, " ".join(text.split())[:260]))
+        sys.exit(0 if ok else 1)
+
+def linux_bugs(work, first, last):
+    done = []
+    for name, f, old, new, cmd, words in TCP_LINUX[first:last]:
+        with tempfile.TemporaryDirectory() as d:
+            t = copy_with(d, f, old, new)
+            r = subprocess.run([sys.executable, "-B", cmd[0], os.path.abspath(work), d + "/out"] + cmd[1:], cwd=t, capture_output=True, text=True, timeout=27)
+            text = " ".join((r.stdout + r.stderr).split())
+            ok = r.returncode != 0 and "FAIL" in text and words in text
+            done.append(ok)
+            print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, text[:200]))
+    sys.exit(0 if done and all(done) else 1)
+
 if sys.argv[1] == "leak":
     leak(sys.argv[2], sys.argv[3])
+if sys.argv[1] == "leak-unlisted":
+    leak_unlisted(sys.argv[2], sys.argv[3])
+if sys.argv[1] == "tcp-linux":
+    linux_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
 M = SETS[sys.argv[1]]
 a, z = int(sys.argv[2]), int(sys.argv[3])
 with concurrent.futures.ThreadPoolExecutor(3) as ex:

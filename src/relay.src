@@ -1,0 +1,260 @@
+// Joins the guest's TCP connections (tcp.src) to host sockets. Only the main
+// thread touches connection state. Each connection has at most two goroutines:
+// one connects and then reads, one writes. They share no memory with the main
+// thread: bytes cross as values, and each side announces itself with an event.
+//
+// The only sockets spore opens are to the targets named by --tcp-allow.
+
+func ev_conn() (n) { n = 9 }
+func ev_data() (n) { n = 10 }
+func ev_end_of_read() (n) { n = 11 }
+func ev_written() (n) { n = 12 }
+func ev_reader_gone() (n) { n = 13 }
+func ev_writer_gone() (n) { n = 14 }
+
+// how long an end of stream waits for a write that is still in progress
+func eof_hold_ms() (n) { n = 200 }
+
+// what the main thread keeps per slot, beside the TCP state
+func kf_started() (n) { n = 0 }
+func kf_fd() (n) { n = 1 }
+func kf_reading() (n) { n = 2 }
+func kf_writing() (n) { n = 3 }
+func kf_reader() (n) { n = 4 }
+func kf_writer() (n) { n = 5 }
+func kf_wshut() (n) { n = 6 }
+func kf_torn() (n) { n = 7 }
+func kf_eof_at() (n) { n = 8 }
+func kf_got_eof() (n) { n = 9 }
+func kf_count() (n) { n = 10 }
+
+func kg(sk, i, f) (v) { v = peek_u64(sk, (i * kf_count() + f) * 8) }
+func ks(sk, i, f, v) { poke_u64(sk, (i * kf_count() + f) * 8, v) }
+
+// the channels live as long as the process and are reused by every connection
+type Socks struct { sk int  chunk int  connect_ms int  hosts []string  ports []int  cmds []chan int  datas []chan bytes  outs []chan bytes  opened int  resets int }
+
+func new_socks(hosts, ports, connect_ms) (x) {
+    cmds := []chan int{}
+    datas := []chan bytes{}
+    outs := []chan bytes{}
+    i := 0
+    for i < tc_max() {
+        cmds = append(cmds, make(chan int))
+        datas = append(datas, make(chan bytes))
+        outs = append(outs, make(chan bytes))
+        i = i + 1
+    }
+    x = Socks{sk: alloc(tc_max() * kf_count() * 8), chunk: alloc(65536), connect_ms: connect_ms, hosts: hosts, ports: ports, cmds: cmds, datas: datas, outs: outs, opened: 0, resets: 0}
+}
+
+func sock_writer(slot, fd, out, events) {
+    stop := false
+    for stop == false {
+        arena {
+            b := <-out
+            if len(b) == 0 { stop = true }
+            else {
+                sent := write_bytes(fd, b)
+                if sent != len(b) { sent = 0 }
+                events <- event(ev_written(), slot, sent)
+            }
+        }
+    }
+    events <- event(ev_writer_gone(), slot, 0)
+}
+
+func sock_side(slot, host, port, ms, cmd, data, out, events) {
+    fd, why := dial_timeout(host, port, ms)
+    if why != "" {
+        events <- event(ev_conn(), slot, 0)
+        return
+    }
+    go sock_writer(slot, fd, out, events)
+    events <- event(ev_conn(), slot, fd + 1)
+    // one read for each go-ahead; 0 means leave
+    for (<-cmd) == 1 {
+        arena {
+            got, err := sock_read(fd)
+            if err == "" {
+                data <- got
+                events <- event(ev_data(), slot, len(got))
+            } else {
+                code := 2
+                if err == "eof" { code = 1 }
+                events <- event(ev_end_of_read(), slot, code)
+            }
+        }
+    }
+    events <- event(ev_reader_gone(), slot, 0)
+}
+
+func relay_event(t, x0, kind, slot, payload, events, now) (x) {
+    x = x0
+    c := tconn(t, slot)
+    sk := x.sk
+    live := tg(c, tf_state()) != ts_dead() && tg(c, tf_state()) != ts_free()
+    if kind == ev_conn() {
+        if payload == 0 {
+            ks(sk, slot, kf_reader(), 0)
+            if live { tcp_abort(c) }
+        } else {
+            ks(sk, slot, kf_fd(), payload - 1)
+            ks(sk, slot, kf_writer(), 1)
+            x.opened = x.opened + 1
+            if live { tcp_connected(c) }
+        }
+    } else if kind == ev_data() {
+        arena {
+            chan_in := x.datas[slot]
+            got := <-chan_in
+            if live {
+                i := 0
+                for i < len(got) {
+                    tcp_host_byte(c, i, byte_at(got, i))
+                    i = i + 1
+                }
+                tcp_host_added(c, len(got))
+            }
+        }
+        ks(sk, slot, kf_reading(), 0)
+    } else if kind == ev_end_of_read() {
+        ks(sk, slot, kf_reading(), 0)
+        if payload == 1 {
+            // held back: see relay_service
+            ks(sk, slot, kf_got_eof(), 1)
+            ks(sk, slot, kf_eof_at(), now + eof_hold_ms())
+        } else if live { tcp_abort(c) }
+    } else if kind == ev_written() {
+        busy := kg(sk, slot, kf_writing())
+        ks(sk, slot, kf_writing(), 0)
+        if live {
+            if payload == 0 { tcp_abort(c) }
+            else { tcp_guest_written(c, busy) }
+        }
+    } else if kind == ev_reader_gone() { ks(sk, slot, kf_reader(), 0) }
+    else if kind == ev_writer_gone() { ks(sk, slot, kf_writer(), 0) }
+}
+
+// end a slot's socket: as a reset unless both directions finished cleanly
+func relay_teardown(t, x0, slot) (x) {
+    x = x0
+    c := tconn(t, slot)
+    sk := x.sk
+    if kg(sk, slot, kf_torn()) == 0 && kg(sk, slot, kf_fd()) >= 0 {
+        fd := kg(sk, slot, kf_fd())
+        clean := tg(c, tf_aborted()) == 0 && kg(sk, slot, kf_wshut()) == 1 && tg(c, tf_host_eof()) == 1
+        if clean == false {
+            if sock_reset(fd) == 0 { x.resets = x.resets + 1 }
+        }
+        // wakes a reader or writer that is blocked
+        _ := sock_shutdown(fd, "both")
+        quit := x.cmds[slot]
+        quit <- 0
+        if kg(sk, slot, kf_wshut()) == 0 {
+            last := x.outs[slot]
+            arena { last <- bytes("") }
+        }
+        ks(sk, slot, kf_torn(), 1)
+    }
+    // the descriptor is closed only once no goroutine can still be using it
+    if kg(sk, slot, kf_reader()) == 0 && kg(sk, slot, kf_writer()) == 0 {
+        if kg(sk, slot, kf_fd()) >= 0 { close(kg(sk, slot, kf_fd())) }
+        ks(sk, slot, kf_started(), 0)
+        tcp_release(c)
+    }
+}
+
+// everything a slot can do now. Never blocks: channel sends do not.
+func relay_service(t, x0, slot, events, now) (x) {
+    x = x0
+    c := tconn(t, slot)
+    sk := x.sk
+    st := tg(c, tf_state())
+    if st == ts_free() { return }
+    if st == ts_connecting() && kg(sk, slot, kf_started()) == 0 {
+        i := 0
+        for i < kf_count() {
+            ks(sk, slot, i, 0)
+            i = i + 1
+        }
+        ks(sk, slot, kf_started(), 1)
+        ks(sk, slot, kf_fd(), -1)
+        ks(sk, slot, kf_reader(), 1)
+        which := tcp_target(c)
+        go sock_side(slot, x.hosts[which], x.ports[which], x.connect_ms, x.cmds[slot], x.datas[slot], x.outs[slot], events)
+        return
+    }
+    if st == ts_dead() {
+        // never started: nothing to wait for
+        if kg(sk, slot, kf_started()) == 0 { tcp_release(c) }
+        else { x = relay_teardown(t, x, slot) }
+        return
+    }
+    if st == ts_connecting() { return }
+    fd := kg(sk, slot, kf_fd())
+    if fd < 0 { return }
+    // A reset is reported once. If a write took it, the read after it looks like
+    // a clean end, so an end of stream waits while a write is unreported.
+    if kg(sk, slot, kf_got_eof()) == 1 && tg(c, tf_host_eof()) == 0 {
+        if kg(sk, slot, kf_writing()) == 0 || now >= kg(sk, slot, kf_eof_at()) { tcp_host_eof(c) }
+    }
+    if kg(sk, slot, kf_reading()) == 0 && kg(sk, slot, kf_got_eof()) == 0 && tcp_host_room(c) >= 65536 {
+        ks(sk, slot, kf_reading(), 1)
+        go_ahead := x.cmds[slot]
+        go_ahead <- 1
+    }
+    if kg(sk, slot, kf_writing()) == 0 && kg(sk, slot, kf_wshut()) == 0 {
+        n := tcp_take_guest(c, x.chunk, 65536)
+        if n > 0 {
+            ks(sk, slot, kf_writing(), n)
+            to_writer := x.outs[slot]
+            arena { to_writer <- ptr_bytes(x.chunk, n) }
+        } else if tcp_guest_done(c) {
+            _ := sock_shutdown(fd, "write")
+            ks(sk, slot, kf_wshut(), 1)
+            done := x.outs[slot]
+            arena { done <- bytes("") }
+        }
+    }
+}
+
+func relay_busy(x) (yes) {
+    yes = false
+    i := 0
+    for i < tc_max() {
+        if kg(x.sk, i, kf_started()) == 1 { yes = true }
+        i = i + 1
+    }
+}
+
+// The run is over. Every socket and goroutine must be gone before it ends, and
+// a transfer cut off here must not look complete to the host side.
+func relay_stop(t, x0, events) (x, stuck) {
+    x = x0
+    stuck = false
+    i := 0
+    for i < tc_max() {
+        c := tconn(t, i)
+        st := tg(c, tf_state())
+        if st != ts_free() && st != ts_dead() {
+            finished := tg(c, tf_fin_acked()) == 1 && tg(c, tf_guest_fin()) == 1
+            if finished == false { ts(c, tf_aborted(), 1) }
+            ts(c, tf_state(), ts_dead())
+        }
+        i = i + 1
+    }
+    until := now_ms() + x.connect_ms + 3000
+    for relay_busy(x) {
+        j := 0
+        for j < tc_max() {
+            x = relay_service(t, x, j, events, now_ms())
+            j = j + 1
+        }
+        if relay_busy(x) == false { return }
+        e := <-events
+        kind := e >> 56
+        if kind >= ev_conn() && kind <= ev_writer_gone() { x = relay_event(t, x, kind, (e >> 40) & 0xffff, e & 0xffffffffff, events, now_ms()) }
+        if now_ms() > until { stuck = true  return }
+    }
+}

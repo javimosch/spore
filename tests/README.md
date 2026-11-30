@@ -106,13 +106,34 @@ enough-memory disk-full damaged-data deadline-with-container`, then `recover`
 
 Each builds a copy of the repo with one bug; a named case must fail.
 
-    tests/mutants.py net 0 3      # then 3 6, 6 9, 9 12, 12 14, 14 16
+    tests/mutants.py net 0 2      # in pairs up to 6 8, then 8 12, 12 16
     tests/mutants.py disk 0 3     # then 3 6, 6 9, 9 12, 12 15, 15 17
     tests/mutants.py serial 0 3   # then 3 6, 6 9, 9 12
-    tests/mutants.py leak W/net nm    # also: trace, canary
+    tests/mutants.py leak W/net frames    # also: trace, canary
 
-16 network bugs, 17 disk, 12 serial, and one planted network leak that three
-checks must each see. The leak sends only to 127.0.0.1.
+16 network bugs, 17 disk, 12 serial, and a planted leak that connects without
+`--tcp-allow`, which three checks must each see. The leaks connect only to
+127.0.0.1.
+
+### TCP (`--tcp-allow`)
+
+    tests/tcp/prepare.sh W                    # W/tcp, after tests/linux/prepare.sh; T=tests/tcp
+    $T/segments.py B                          # hand-made segments against RFC 9293, 22 cases
+    $T/run.py gate W/tcp SET                  # each SET directly, no VM, twice: the reference
+    $T/run.py W/tcp B SET                     # the same plans through spore: equal results
+    #   SET: sizes mib up16 down16 both16 closes resets stalls   (short: used for rounds)
+    $T/run.py W/tcp B --lose=g:syn:1,h:synack:1,g:data:1,h:data:1,g:ack:2,h:ack:2,g:fin:1,h:fin:1 both:200000:200000
+    $T/run.py W/tcp B --lose=g:every:11,h:every:11 both:40000:40000
+    $T/cases.py W/tcp B CASE                  # endings many churn midreset reuse pressure silent
+    $T/evidence.py W/tcp B trace              # also: canary, capture
+    tests/mutants.py tcp 0 4                  # then 4 7, 7 10
+    tests/mutants.py tcp-linux W/tcp 0 1      # then 1 2
+    tests/mutants.py leak-unlisted W/tcp trace    # also: canary
+
+`segments.py` uses `--tcp-test-iss`, which fixes the initial sequence number so
+replies can be written in advance. `--tcp-lose` drops chosen frames. Both do
+nothing unless given. The periodic-loss step uses 40,000 bytes to fit the time
+limit; 100,000 did not, because recovery without reassembly is slow.
 
 ## Limits
 

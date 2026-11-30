@@ -47,14 +47,14 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <div class="grid">
 <div class="card"><h3>One guest, one vCPU</h3><p>Linux with a 16550 serial console.</p></div>
 <div class="card"><h3>Virtio disk</h3><p>A block device for the guest.</p></div>
-<div class="card"><h3>Virtio network card</h3><p>Its network ends in the supervisor: ARP, ping, a UDP echo, and a reset for TCP.</p></div>
-<div class="card"><h3>No internet yet</h3><p>No DNS and no host socket. Outbound access is being designed.</p></div>
+<div class="card"><h3>Virtio network card</h3><p>By default its network ends in the supervisor: ARP, ping, a UDP echo, and a reset for TCP.</p></div>
+<div class="card"><h3>TCP to listed targets</h3><p>TCP written in MFL carries connections to destinations you list. Tested with local servers only. No DNS, and no rules yet for safe internet access.</p></div>
 </div>
 <h2>What was checked, and where</h2>
-<p><strong>From this repo, 2026-11-30</strong> (one disposable container, one host, machin 0.148.0): the small-guest tests, planted bugs, and checks that boot stock Ubuntu Linux 6.8, keep ext4 data through a reboot and a killed supervisor, and run a local Docker container in the guest with no network all passed. Three checks first ran past a deadline while the host was loaded and passed unchanged when it was quieter.</p>
-<p>Power loss was not tested. All steps and what they need: <code>tests/README.md</code>.</p>
+<p><strong>From this repo, 2026-11-30</strong> (one disposable container, one host, machin 0.150.0): the small-guest tests, planted bugs, TCP checks against local servers, and checks that boot stock Ubuntu Linux 6.8, keep ext4 data through a reboot and a killed supervisor, and run a local Docker container in the guest with no network all passed. Three older checks have little time margin on a loaded host.</p>
+<p>No security claim and no speed result. Power loss was not tested. All steps and what they need: <code>tests/README.md</code>.</p>
 <h2>Build and test</h2>
-<p>Linux x86-64, <code>machin</code>, a C compiler, <code>as</code>, <code>ld</code>, <code>objcopy</code>, <code>nm</code>, Python 3. The tests need <code>/dev/kvm</code>: run them in a disposable environment.</p>
+<p>Linux x86-64, <code>machin</code> 0.150.0 or later, a C compiler, <code>as</code>, <code>ld</code>, <code>objcopy</code>, <code>nm</code>, Python 3. The tests need <code>/dev/kvm</code>: run them in a disposable environment.</p>
 <pre><code>./build.sh
 tests/test.py build frames    # 69 cases
 tests/test.py build device    # 40 cases

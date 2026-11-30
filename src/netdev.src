@@ -3,7 +3,7 @@
 // frame (a flood must not grow memory): chains are walked into a fixed table
 // and replies wait in a fixed ring.
 type Queue struct { num int  ready int  desc int  avail int  used int  last int  used_idx int }
-type Net struct { mem int  ram int  status int  dev_sel int  drv_sel int  drv_low int  drv_high int  queue_sel int  rx Queue  tx Queue  int_status int  level int  broken string  ring int  head int  tail int  peak int  frame_in int  frame_out int  segs int  counts int  from_guest int  to_guest int  bad_access int  irqs int  capture string  capture_at int  capture_buf int }
+type Net struct { mem int  ram int  status int  dev_sel int  drv_sel int  drv_low int  drv_high int  queue_sel int  rx Queue  tx Queue  int_status int  level int  broken string  ring int  head int  tail int  peak int  frame_in int  frame_out int  segs int  counts int  from_guest int  to_guest int  bad_access int  irqs int  capture string  capture_at int  capture_buf int  allow int  tcp int  turn int  loss int  lost int  iss int }
 
 func net_base() (n) { n = 0xd0001000 }
 func net_irq() (n) { n = 6 }
@@ -15,7 +15,7 @@ func empty_queue() (q) { q = Queue{num: 0, ready: 0, desc: 0, avail: 0, used: 0,
 
 // the buffers live as long as one guest; free_net releases them
 func new_net(mem, ram, capture) (d) {
-    d = Net{mem: mem, ram: ram, status: 0, dev_sel: 0, drv_sel: 0, drv_low: 0, drv_high: 0, queue_sel: 0, rx: empty_queue(), tx: empty_queue(), int_status: 0, level: 0, broken: "", ring: alloc(slots() * slot_size()), head: 0, tail: 0, peak: 0, frame_in: alloc(2048), frame_out: alloc(2048), segs: alloc(256 * 16), counts: alloc(d_count() * 8), from_guest: 0, to_guest: 0, bad_access: 0, irqs: 0, capture: capture, capture_at: 0, capture_buf: alloc(2048)}
+    d = Net{mem: mem, ram: ram, status: 0, dev_sel: 0, drv_sel: 0, drv_low: 0, drv_high: 0, queue_sel: 0, rx: empty_queue(), tx: empty_queue(), int_status: 0, level: 0, broken: "", ring: alloc(slots() * slot_size()), head: 0, tail: 0, peak: 0, frame_in: alloc(2048), frame_out: alloc(2048), segs: alloc(256 * 16), counts: alloc(d_count() * 8), from_guest: 0, to_guest: 0, bad_access: 0, irqs: 0, capture: capture, capture_at: 0, capture_buf: alloc(2048), allow: 0, tcp: 0, turn: 0, loss: 0, lost: 0, iss: -1}
 }
 
 func free_net(d) {
@@ -25,6 +25,7 @@ func free_net(d) {
     free(d.segs)
     free(d.counts)
     free(d.capture_buf)
+    if d.tcp != 0 { tcp_table_free(d.tcp) }
 }
 
 func dropped(d, why) { poke_u64(d.counts, why * 8, peek_u64(d.counts, why * 8) + 1) }
@@ -46,6 +47,9 @@ func net_in_ram(d, addr, length) (yes) { yes = addr >= 0 && length >= 0 && lengt
 func capture_start(d0) (d) {
     d = d0
     if d.capture == "" { return }
+    // empty the file first: records are written in place, and an older, longer
+    // capture would leave its tail behind this one
+    arena { _ := write_file(d.capture, "") }
     h := d.capture_buf
     poke_u32(h, 0, 0xa1b2c3d4)
     poke_u16(h, 4, 2)
@@ -202,10 +206,13 @@ func transmit(d0) (d) {
                 i = i + 1
             }
             d = capture_frame(d, d.frame_in, n)
-            length, dropped_for := respond(d.frame_in, n, d.frame_out)
+            length, dropped_for := 0, 0
+            if d.tcp != 0 && loses(d, 1, d.frame_in, n) { d.lost = d.lost + 1 }
+            else { length, dropped_for = respond(d.frame_in, n, d.frame_out, d.allow) }
             if length > 0 {
                 d = capture_frame(d, d.frame_out, length)
                 d = enqueue(d, length)
+            } else if dropped_for == d_connection() { d = tcp_segment(d, now_ms())
             } else { dropped(d, dropped_for) }
         }
         d.tx = complete(d, d.tx, first, 0)
@@ -343,4 +350,104 @@ func net_reg_write(d0, off, length, value) (d) {
             d.status = next
         }
     } else { d.bad_access = d.bad_access + 1 }
+}
+
+// Frames dropped on purpose, to test retransmission (--tcp-lose). Rules in raw
+// memory: a count, then (direction, kind, n, seen). Direction 1 guest to spore,
+// 2 back. Kinds: 1 SYN, 2 SYN-ACK, 3 data, 4 bare ACK, 5 FIN: the first n are
+// lost. 6: every nth segment is lost. 7: all are lost.
+func loses(d, dir, f, n) (yes) {
+    yes = false
+    if d.loss == 0 || n < 54 || be16(f, 12) != 0x0800 || peek_u8(f, 23) != 6 { return }
+    flags := peek_u8(f, 47)
+    data := be16(f, 16) - 20 - (peek_u8(f, 46) >> 4) * 4
+    i := 0
+    for i < peek_u64(d.loss, 0) {
+        e := d.loss + 8 + i * 32
+        if peek_u64(e, 0) == dir {
+            kind := peek_u64(e, 8)
+            count := peek_u64(e, 16)
+            hit := kind == 6 || kind == 7
+            if kind == 1 { hit = (flags & 0x12) == 2 }
+            else if kind == 2 { hit = (flags & 0x12) == 0x12 }
+            else if kind == 3 { hit = data > 0 }
+            else if kind == 4 { hit = data == 0 && (flags & 0x17) == 16 }
+            else if kind == 5 { hit = (flags & 1) == 1 }
+            if hit {
+                seen := peek_u64(e, 24) + 1
+                poke_u64(e, 24, seen)
+                if kind == 7 { yes = true }
+                else if kind == 6 { if seen % count == 0 { yes = true } }
+                else if seen <= count { yes = true }
+            }
+        }
+        i = i + 1
+    }
+}
+
+// a checked segment for an allowed address: frame_in holds the frame
+func tcp_segment(d0, now) (d) {
+    d = d0
+    seg := d.frame_in + 34
+    n := be16(d.frame_in, 16) - 20
+    rip := be32(d.frame_in, 30)
+    gport := be16(seg, 0)
+    rport := be16(seg, 2)
+    flags := peek_u8(seg, 13)
+    slot := tcp_find(d.tcp, gport, rip, rport)
+    if slot >= 0 {
+        tcp_input(tconn(d.tcp, slot), seg, n, now)
+        return
+    }
+    if (flags & 0x17) == 2 {
+        which := allow_target(d.allow, rip, rport)
+        room := tcp_free_slot(d.tcp)
+        if which >= 0 && room >= 0 {
+            iss := d.iss
+            if iss < 0 { iss = kn_random32() }
+            tcp_accept(d.tcp, room, which, gport, rip, rport, be32(seg, 4), be16(seg, 14), tcp_peer_mss(seg, (peek_u8(seg, 12) >> 4) * 4), iss)
+            return
+        }
+        if which >= 0 && tcp_make_room(d.tcp) { return }
+    }
+    // no connection and none to be had: a reset (a reset itself is ignored)
+    length, why := tcp(d.frame_in, n, d.frame_out)
+    if length > 0 { d = send_frame(d, length) }
+    else { dropped(d, why) }
+}
+
+// a TCP frame in frame_out goes to the guest, unless the loss hook takes it
+func send_frame(d0, length) (d) {
+    d = d0
+    if loses(d, 2, d.frame_out, length) { d.lost = d.lost + 1  return }
+    d = capture_frame(d, d.frame_out, length)
+    d = enqueue(d, length)
+}
+
+// timers, then every segment the connections want to send, as long as the reply
+// ring has room (it empties as the guest posts buffers)
+func tcp_pump(d0, now) (d) {
+    d = d0
+    if d.tcp == 0 || d.broken != "" { return }
+    if (d.status & kv_const("DRIVER_OK")) == 0 { return }
+    k := 0
+    for k < tc_max() {
+        c := tconn(d.tcp, (d.turn + k) % tc_max())
+        tcp_tick(c, now)
+        more := true
+        for more && d.tail - d.head < 48 && d.broken == "" {
+            n := tcp_output(c, d.frame_out + 34, now)
+            if n == 0 { more = false }
+            else {
+                rip := tcp_remote(c)
+                put16(d.frame_out, 50, finish_sum(add_words(pseudo(rip, guest_ip(), 6, n), d.frame_out, 34, n)))
+                length := ip_header_from(d.frame_out, 6, n, rip)
+                d = send_frame(d, length)
+                d = deliver(d)
+            }
+        }
+        k = k + 1
+    }
+    d.turn = (d.turn + 1) % tc_max()
+    d = deliver(d)
 }

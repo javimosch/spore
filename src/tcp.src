@@ -1,0 +1,489 @@
+// The TCP end that faces the guest (RFC 9293), one block of raw memory per
+// connection. No guest memory, no sockets, no clock of its own: segments and
+// bytes come in, tcp_output hands segments back one at a time. Nothing is
+// allocated after tcp_table.
+//
+// sbuf holds host data from snd_data on (unacknowledged, then unsent).
+// rbuf holds in-order guest data not yet taken for the host socket.
+func tc_max() (n) { n = 64 }
+func tc_sbuf() (n) { n = 131072 }
+// the whole receive window: no window scaling is offered
+func tc_rbuf() (n) { n = 65535 }
+func tc_mss() (n) { n = 1460 }
+func tc_rto_first() (n) { n = 200 }
+func tc_rto_max() (n) { n = 1600 }
+func tc_retries() (n) { n = 8 }
+func tc_time_wait_ms() (n) { n = 1000 }
+
+// states. DEAD: finished for the guest, the slot waits for its socket to go.
+func ts_free() (n) { n = 0 }
+func ts_connecting() (n) { n = 1 }
+func ts_syn_rcvd() (n) { n = 2 }
+func ts_open() (n) { n = 3 }
+func ts_dead() (n) { n = 4 }
+
+// fields, each 8 bytes
+func tf_state() (n) { n = 0 }
+func tf_gport() (n) { n = 1 }
+func tf_rip() (n) { n = 2 }
+func tf_rport() (n) { n = 3 }
+func tf_iss() (n) { n = 4 }
+func tf_snd_una() (n) { n = 5 }
+func tf_snd_nxt() (n) { n = 6 }
+func tf_snd_max() (n) { n = 7 }
+func tf_snd_wnd() (n) { n = 8 }
+func tf_snd_data() (n) { n = 9 }
+func tf_shead() (n) { n = 10 }
+func tf_slen() (n) { n = 11 }
+func tf_rcv_nxt() (n) { n = 12 }
+func tf_rhead() (n) { n = 13 }
+func tf_rlen() (n) { n = 14 }
+func tf_rbusy() (n) { n = 15 }
+func tf_mss() (n) { n = 16 }
+func tf_host_eof() (n) { n = 17 }
+func tf_fin_acked() (n) { n = 18 }
+func tf_guest_fin() (n) { n = 19 }
+func tf_need_ack() (n) { n = 20 }
+func tf_need_synack() (n) { n = 21 }
+func tf_need_rst() (n) { n = 22 }
+func tf_timer() (n) { n = 23 }
+func tf_rto() (n) { n = 24 }
+func tf_tries() (n) { n = 25 }
+func tf_adv_wnd() (n) { n = 26 }
+func tf_sbuf() (n) { n = 27 }
+func tf_rbufp() (n) { n = 28 }
+func tf_done_at() (n) { n = 29 }
+func tf_aborted() (n) { n = 30 }
+func tf_target() (n) { n = 31 }
+func tf_rst_seq() (n) { n = 32 }
+func tf_count() (n) { n = 33 }
+
+func tg(c, f) (v) { v = peek_u64(c, f * 8) }
+func ts(c, f, v) { poke_u64(c, f * 8, v) }
+func tconn(t, i) (c) { c = t + i * (tf_count() * 8) }
+
+func tcp_table() (t) {
+    t = alloc(tc_max() * tf_count() * 8)
+    i := 0
+    for i < tc_max() {
+        ts(tconn(t, i), tf_sbuf(), alloc(tc_sbuf()))
+        ts(tconn(t, i), tf_rbufp(), alloc(tc_rbuf()))
+        i = i + 1
+    }
+}
+
+func tcp_table_free(t) {
+    i := 0
+    for i < tc_max() {
+        free(tg(tconn(t, i), tf_sbuf()))
+        free(tg(tconn(t, i), tf_rbufp()))
+        i = i + 1
+    }
+    free(t)
+}
+
+// sequence numbers wrap at 2^32: a - b as a signed distance
+func seq_diff(a, b) (d) {
+    d = (a - b) & 0xffffffff
+    if d >= 0x80000000 { d = d - 0x100000000 }
+}
+func seq_add(a, n) (s) { s = (a + n) & 0xffffffff }
+
+func tcp_find(t, gport, rip, rport) (slot) {
+    slot = -1
+    i := 0
+    for i < tc_max() {
+        c := tconn(t, i)
+        if tg(c, tf_state()) != ts_free() && tg(c, tf_state()) != ts_dead() && tg(c, tf_gport()) == gport && tg(c, tf_rip()) == rip && tg(c, tf_rport()) == rport { slot = i  return }
+        i = i + 1
+    }
+}
+
+func tcp_free_slot(t) (slot) {
+    slot = -1
+    i := 0
+    for i < tc_max() {
+        if tg(tconn(t, i), tf_state()) == ts_free() { slot = i  return }
+        i = i + 1
+    }
+}
+
+func tcp_release(c) { ts(c, tf_state(), ts_free()) }
+
+// No slot is free. If one is only on its way out (finished and waiting, or
+// waiting for its socket to go), start freeing it and say so: the guest sends
+// its SYN again. If all 64 are in use, there is no room.
+func tcp_make_room(t) (soon) {
+    soon = false
+    oldest := -1
+    since := 0
+    i := 0
+    for i < tc_max() {
+        c := tconn(t, i)
+        if tg(c, tf_state()) == ts_dead() { soon = true  return }
+        if tg(c, tf_state()) == ts_open() && tg(c, tf_done_at()) > 0 && tcp_guest_done(c) {
+            if oldest < 0 || tg(c, tf_done_at()) < since {
+                oldest = i
+                since = tg(c, tf_done_at())
+            }
+        }
+        i = i + 1
+    }
+    if oldest >= 0 {
+        ts(tconn(t, oldest), tf_state(), ts_dead())
+        soon = true
+    }
+}
+
+// the MSS option of a SYN, or the 536 that RFC 9293 gives when there is none
+func tcp_peer_mss(seg, head) (mss) {
+    mss = 536
+    i := 20
+    for i < head {
+        kind := peek_u8(seg, i)
+        if kind == 0 { return }
+        if kind == 1 { i = i + 1  continue }
+        if i + 1 >= head { return }
+        size := peek_u8(seg, i + 1)
+        if size < 2 || i + size > head { return }
+        if kind == 2 && size == 4 { mss = (peek_u8(seg, i + 2) << 8) | peek_u8(seg, i + 3) }
+        i = i + size
+    }
+}
+
+// a SYN from the guest to an allowed address: the host connect comes first, so
+// nothing is answered yet
+func tcp_accept(t, slot, which, gport, rip, rport, seq, wnd, mss, iss) {
+    c := tconn(t, slot)
+    sb := tg(c, tf_sbuf())
+    rb := tg(c, tf_rbufp())
+    i := 0
+    for i < tf_count() {
+        ts(c, i, 0)
+        i = i + 1
+    }
+    ts(c, tf_sbuf(), sb)
+    ts(c, tf_rbufp(), rb)
+    ts(c, tf_state(), ts_connecting())
+    ts(c, tf_target(), which)
+    ts(c, tf_gport(), gport)
+    ts(c, tf_rip(), rip)
+    ts(c, tf_rport(), rport)
+    ts(c, tf_iss(), iss)
+    ts(c, tf_snd_una(), iss)
+    ts(c, tf_snd_nxt(), iss)
+    ts(c, tf_snd_max(), iss)
+    ts(c, tf_snd_data(), seq_add(iss, 1))
+    ts(c, tf_snd_wnd(), wnd)
+    ts(c, tf_rcv_nxt(), seq_add(seq, 1))
+    m := mss
+    if m > tc_mss() { m = tc_mss() }
+    if m < 64 { m = 64 }
+    ts(c, tf_mss(), m)
+    ts(c, tf_rto(), tc_rto_first())
+}
+
+func tcp_target(c) (which) { which = tg(c, tf_target()) }
+func tcp_remote(c) (ip) { ip = tg(c, tf_rip()) }
+
+// the host socket is connected: answer the guest's SYN
+func tcp_connected(c) {
+    if tg(c, tf_state()) != ts_connecting() { return }
+    ts(c, tf_state(), ts_syn_rcvd())
+    ts(c, tf_need_synack(), 1)
+}
+
+// end the connection for the guest with a reset (host reset, refusal, give up)
+func tcp_abort(c) {
+    st := tg(c, tf_state())
+    if st == ts_free() || st == ts_dead() { return }
+    ts(c, tf_need_rst(), 1)
+    ts(c, tf_aborted(), 1)
+}
+
+func tcp_wnd(c) (w) { w = tc_rbuf() - tg(c, tf_rlen()) - tg(c, tf_rbusy()) }
+
+// host data into sbuf; the caller only reads the socket when there is room
+func tcp_host_room(c) (n) { n = tc_sbuf() - tg(c, tf_slen()) }
+func tcp_host_byte(c, i, v) { poke_u8(tg(c, tf_sbuf()), (tg(c, tf_shead()) + tg(c, tf_slen()) + i) % tc_sbuf(), v) }
+func tcp_host_added(c, n) { ts(c, tf_slen(), tg(c, tf_slen()) + n) }
+func tcp_host_eof(c) { ts(c, tf_host_eof(), 1) }
+
+// copy up to max waiting guest bytes to out; they stay counted against the
+// window until tcp_guest_written
+func tcp_take_guest(c, out, max) (n) {
+    n = tg(c, tf_rlen())
+    if n > max { n = max }
+    rb := tg(c, tf_rbufp())
+    h := tg(c, tf_rhead())
+    i := 0
+    for i < n {
+        poke_u8(out, i, peek_u8(rb, (h + i) % tc_rbuf()))
+        i = i + 1
+    }
+    ts(c, tf_rhead(), (h + n) % tc_rbuf())
+    ts(c, tf_rlen(), tg(c, tf_rlen()) - n)
+    ts(c, tf_rbusy(), tg(c, tf_rbusy()) + n)
+}
+
+// the host socket accepted them: the window can open again
+func tcp_guest_written(c, n) {
+    ts(c, tf_rbusy(), tg(c, tf_rbusy()) - n)
+    // tell the guest when a window it saw as small has become useful again
+    if tg(c, tf_adv_wnd()) < tg(c, tf_mss()) && tcp_wnd(c) >= tg(c, tf_mss()) { ts(c, tf_need_ack(), 1) }
+}
+
+// the guest's FIN has arrived and every byte before it has reached the host
+func tcp_guest_done(c) (yes) { yes = tg(c, tf_guest_fin()) == 1 && tg(c, tf_rlen()) == 0 && tg(c, tf_rbusy()) == 0 }
+
+// false: the segment must be dropped whole
+func tcp_process_ack(c, ack, wnd, now) (ok) {
+    ok = true
+    una := tg(c, tf_snd_una())
+    if seq_diff(ack, tg(c, tf_snd_max())) > 0 {
+        // acknowledges something never sent (RFC 9293 3.10.7.4, fifth)
+        ts(c, tf_need_ack(), 1)
+        ok = false
+        return
+    }
+    if seq_diff(ack, una) < 0 { return }
+    // a window that opens again: send from the oldest unacknowledged byte, since
+    // a probe byte sent into the closed window was not taken
+    if tg(c, tf_snd_wnd()) == 0 && wnd > 0 { ts(c, tf_snd_nxt(), ack) }
+    ts(c, tf_snd_wnd(), wnd)
+    if seq_diff(ack, una) == 0 {
+        // an answer to a window probe keeps the connection alive
+        if wnd == 0 { ts(c, tf_tries(), 0) }
+        return
+    }
+    data := seq_diff(ack, tg(c, tf_snd_data()))
+    if data > 0 {
+        gone := data
+        if gone > tg(c, tf_slen()) {
+            gone = tg(c, tf_slen())
+            // the one number past the data is our FIN
+            ts(c, tf_fin_acked(), 1)
+        }
+        ts(c, tf_shead(), (tg(c, tf_shead()) + gone) % tc_sbuf())
+        ts(c, tf_slen(), tg(c, tf_slen()) - gone)
+        ts(c, tf_snd_data(), seq_add(tg(c, tf_snd_data()), gone))
+    }
+    ts(c, tf_snd_una(), ack)
+    if seq_diff(tg(c, tf_snd_nxt()), ack) < 0 { ts(c, tf_snd_nxt(), ack) }
+    ts(c, tf_tries(), 0)
+    ts(c, tf_rto(), tc_rto_first())
+    if ack == tg(c, tf_snd_max()) { ts(c, tf_timer(), 0) }
+    else { ts(c, tf_timer(), now + tc_rto_first()) }
+}
+
+// one checked segment for an existing connection
+func tcp_input(c, seg, n, now) {
+    st := tg(c, tf_state())
+    flags := peek_u8(seg, 13)
+    head := (peek_u8(seg, 12) >> 4) * 4
+    seq := (peek_u8(seg, 4) << 24) | (peek_u8(seg, 5) << 16) | (peek_u8(seg, 6) << 8) | peek_u8(seg, 7)
+    ack := (peek_u8(seg, 8) << 24) | (peek_u8(seg, 9) << 16) | (peek_u8(seg, 10) << 8) | peek_u8(seg, 11)
+    wnd := (peek_u8(seg, 14) << 8) | peek_u8(seg, 15)
+    data := n - head
+    nxt := tg(c, tf_rcv_nxt())
+    // RFC 9293 3.10.7.4, first: does any of it fall in the receive window? With
+    // the window shut, a segment at the next number may still carry an ACK or RST.
+    if st != ts_connecting() {
+        span := data + (flags & 1) + ((flags >> 1) & 1)
+        win := tcp_wnd(c)
+        at0 := seq_diff(seq, nxt)
+        fits := false
+        if win == 0 { fits = at0 == 0 }
+        else if span == 0 { fits = at0 >= 0 && at0 < win }
+        else { fits = (at0 >= 0 && at0 < win) || (at0 + span - 1 >= 0 && at0 + span - 1 < win) }
+        // our SYN-ACK was lost: the SYN again sits one before the window
+        again := st == ts_syn_rcvd() && (flags & 0x12) == 2 && seq_add(seq, 1) == nxt
+        if fits == false && again == false {
+            if (flags & 4) == 0 { ts(c, tf_need_ack(), 1) }
+            return
+        }
+    }
+    if (flags & 4) != 0 {
+        // RFC 9293 3.10.7: only the exact next number resets; one inside the
+        // window is challenged; anything else is ignored
+        at := seq_diff(seq, nxt)
+        if at == 0 {
+            ts(c, tf_aborted(), 1)
+            ts(c, tf_state(), ts_dead())
+        } else if at > 0 && at < tcp_wnd(c) { ts(c, tf_need_ack(), 1) }
+        return
+    }
+    if st == ts_connecting() { return }
+    if (flags & 2) != 0 {
+        // the SYN again (our answer was lost), or a SYN that has no place here
+        if st == ts_syn_rcvd() && seq_add(seq, 1) == nxt { ts(c, tf_need_synack(), 1) }
+        else { ts(c, tf_need_ack(), 1) }
+        return
+    }
+    if (flags & 16) == 0 { return }
+    if st == ts_syn_rcvd() {
+        if ack != seq_add(tg(c, tf_iss()), 1) {
+            // the reset takes the number the guest named, so that it accepts it
+            ts(c, tf_rst_seq(), ack + 1)
+            tcp_abort(c)
+            return
+        }
+        ts(c, tf_state(), ts_open())
+    }
+    if tcp_process_ack(c, ack, wnd, now) == false { return }
+    fin := flags & 1
+    if data == 0 && fin == 0 { return }
+    ts(c, tf_need_ack(), 1)
+    skip := seq_diff(nxt, seq)
+    // a gap: out of order data is dropped and asked for again
+    if skip < 0 { return }
+    if tg(c, tf_guest_fin()) == 1 { return }
+    if skip > data { return }
+    fresh := data - skip
+    room := tcp_wnd(c)
+    whole := true
+    if fresh > room {
+        fresh = room
+        whole = false
+    }
+    rb := tg(c, tf_rbufp())
+    at := tg(c, tf_rhead()) + tg(c, tf_rlen())
+    i := 0
+    for i < fresh {
+        poke_u8(rb, (at + i) % tc_rbuf(), peek_u8(seg, head + skip + i))
+        i = i + 1
+    }
+    ts(c, tf_rlen(), tg(c, tf_rlen()) + fresh)
+    ts(c, tf_rcv_nxt(), seq_add(nxt, fresh))
+    // the FIN counts only once all data before it has been taken
+    if fin == 1 && whole {
+        ts(c, tf_guest_fin(), 1)
+        ts(c, tf_rcv_nxt(), seq_add(tg(c, tf_rcv_nxt()), 1))
+    }
+}
+
+// retransmission, window probes, giving up, and the end of a finished connection
+func tcp_tick(c, now) {
+    st := tg(c, tf_state())
+    if st != ts_syn_rcvd() && st != ts_open() { return }
+    if tg(c, tf_fin_acked()) == 1 && tg(c, tf_guest_fin()) == 1 {
+        if tg(c, tf_done_at()) == 0 { ts(c, tf_done_at(), now) }
+        else if now - tg(c, tf_done_at()) >= tc_time_wait_ms() && tcp_guest_done(c) { ts(c, tf_state(), ts_dead()) }
+    }
+    waiting := tg(c, tf_snd_una()) != tg(c, tf_snd_max())
+    blocked := tg(c, tf_snd_wnd()) == 0 && tg(c, tf_slen()) > 0
+    if waiting == false && blocked == false { return }
+    if tg(c, tf_timer()) == 0 {
+        ts(c, tf_timer(), now + tg(c, tf_rto()))
+        return
+    }
+    if now < tg(c, tf_timer()) { return }
+    ts(c, tf_tries(), tg(c, tf_tries()) + 1)
+    if tg(c, tf_tries()) > tc_retries() { tcp_abort(c)  return }
+    next := tg(c, tf_rto()) * 2
+    if next > tc_rto_max() { next = tc_rto_max() }
+    ts(c, tf_rto(), next)
+    ts(c, tf_timer(), now + next)
+    // go back to the oldest unacknowledged byte
+    ts(c, tf_snd_nxt(), tg(c, tf_snd_una()))
+    if st == ts_syn_rcvd() { ts(c, tf_need_synack(), 1) }
+    if blocked { ts(c, tf_need_ack(), 2) }
+}
+
+// write a segment header (without checksum) at out; returns the header length
+func tcp_header(c, out, seq, ack, flags, wnd, options) (head) {
+    head = 20
+    if options { head = 24 }
+    rport := tg(c, tf_rport())
+    gport := tg(c, tf_gport())
+    poke_u8(out, 0, rport >> 8)
+    poke_u8(out, 1, rport & 255)
+    poke_u8(out, 2, gport >> 8)
+    poke_u8(out, 3, gport & 255)
+    i := 0
+    for i < 4 {
+        poke_u8(out, 4 + i, (seq >> (24 - 8 * i)) & 255)
+        poke_u8(out, 8 + i, (ack >> (24 - 8 * i)) & 255)
+        i = i + 1
+    }
+    poke_u8(out, 12, (head / 4) << 4)
+    poke_u8(out, 13, flags)
+    poke_u8(out, 14, wnd >> 8)
+    poke_u8(out, 15, wnd & 255)
+    poke_u8(out, 16, 0)
+    poke_u8(out, 17, 0)
+    poke_u8(out, 18, 0)
+    poke_u8(out, 19, 0)
+    if options {
+        poke_u8(out, 20, 2)
+        poke_u8(out, 21, 4)
+        poke_u8(out, 22, tc_mss() >> 8)
+        poke_u8(out, 23, tc_mss() & 255)
+    }
+}
+
+// the next segment this connection wants to send, written at out: its length,
+// or 0 when there is nothing. Call until it returns 0 or the link is full.
+func tcp_output(c, out, now) (n) {
+    n = 0
+    st := tg(c, tf_state())
+    if st == ts_free() || st == ts_dead() { return }
+    if tg(c, tf_need_rst()) == 1 {
+        // before our SYN there is no sequence number of ours to name
+        seq := 0
+        if st != ts_connecting() { seq = tg(c, tf_snd_max()) }
+        if tg(c, tf_rst_seq()) != 0 { seq = tg(c, tf_rst_seq()) - 1 }
+        n = tcp_header(c, out, seq, tg(c, tf_rcv_nxt()), 0x14, 0, false)
+        ts(c, tf_state(), ts_dead())
+        return
+    }
+    if st == ts_connecting() { return }
+    wnd := tcp_wnd(c)
+    if st == ts_syn_rcvd() {
+        if tg(c, tf_need_synack()) == 0 { return }
+        ts(c, tf_need_synack(), 0)
+        n = tcp_header(c, out, tg(c, tf_iss()), tg(c, tf_rcv_nxt()), 0x12, wnd, true)
+        ts(c, tf_snd_nxt(), seq_add(tg(c, tf_iss()), 1))
+        ts(c, tf_snd_max(), tg(c, tf_snd_nxt()))
+        ts(c, tf_adv_wnd(), wnd)
+        if tg(c, tf_timer()) == 0 { ts(c, tf_timer(), now + tg(c, tf_rto())) }
+        return
+    }
+    snd := tg(c, tf_snd_nxt())
+    off := seq_diff(snd, tg(c, tf_snd_data()))
+    slen := tg(c, tf_slen())
+    usable := tg(c, tf_snd_wnd()) - seq_diff(snd, tg(c, tf_snd_una()))
+    // a window probe: one byte past a closed window
+    if tg(c, tf_need_ack()) == 2 && tg(c, tf_snd_wnd()) == 0 && slen > off && off >= 0 { usable = 1 }
+    size := 0
+    if off >= 0 && off < slen && usable > 0 {
+        size = slen - off
+        if size > tg(c, tf_mss()) { size = tg(c, tf_mss()) }
+        if size > usable { size = usable }
+    }
+    fin := 0
+    if tg(c, tf_host_eof()) == 1 && tg(c, tf_fin_acked()) == 0 && off >= 0 && off + size == slen && off <= slen && usable > size { fin = 1 }
+    if size == 0 && fin == 0 && tg(c, tf_need_ack()) == 0 { return }
+    flags := 16
+    if size > 0 && off + size == slen { flags = flags | 8 }
+    if fin == 1 { flags = flags | 1 }
+    // a bare acknowledgment carries the highest number sent
+    seq := snd
+    if size == 0 && fin == 0 { seq = tg(c, tf_snd_max()) }
+    n = tcp_header(c, out, seq, tg(c, tf_rcv_nxt()), flags, wnd, false)
+    sb := tg(c, tf_sbuf())
+    from := tg(c, tf_shead()) + off
+    i := 0
+    for i < size {
+        poke_u8(out, n + i, peek_u8(sb, (from + i) % tc_sbuf()))
+        i = i + 1
+    }
+    n = n + size
+    ts(c, tf_need_ack(), 0)
+    ts(c, tf_adv_wnd(), wnd)
+    if size > 0 || fin == 1 {
+        ts(c, tf_snd_nxt(), seq_add(snd, size + fin))
+        if seq_diff(tg(c, tf_snd_nxt()), tg(c, tf_snd_max())) > 0 { ts(c, tf_snd_max(), tg(c, tf_snd_nxt())) }
+        if tg(c, tf_timer()) == 0 { ts(c, tf_timer(), now + tg(c, tf_rto())) }
+    }
+}
