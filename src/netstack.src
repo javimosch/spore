@@ -1,0 +1,234 @@
+// The whole network beyond the card: one frame in, at most one frame out. It
+// sees two buffers and nothing else (no guest memory, no host), and allocates
+// nothing. Anything not answered is dropped with a reason.
+func sup_mac() (n) { n = 0x525400000001 }
+func guest_mac() (n) { n = 0x525400123456 }
+func sup_ip() (n) { n = 0x0a4d0001 }
+func guest_ip() (n) { n = 0x0a4d0002 }
+func frame_max() (n) { n = 1514 }
+
+func d_runt() (n) { n = 1 }
+func d_oversize() (n) { n = 2 }
+func d_not_our_mac() (n) { n = 3 }
+func d_spoofed_mac() (n) { n = 4 }
+func d_ipv6() (n) { n = 5 }
+func d_other_ethertype() (n) { n = 6 }
+func d_bad_arp() (n) { n = 7 }
+func d_arp_other_address() (n) { n = 8 }
+func d_ip_bad_header() (n) { n = 9 }
+func d_ip_options() (n) { n = 10 }
+func d_ip_bad_length() (n) { n = 11 }
+func d_ip_bad_checksum() (n) { n = 12 }
+func d_ip_fragment() (n) { n = 13 }
+func d_other_destination() (n) { n = 14 }
+func d_spoofed_source() (n) { n = 15 }
+func d_other_protocol() (n) { n = 16 }
+func d_icmp_bad() (n) { n = 17 }
+func d_icmp_not_echo() (n) { n = 18 }
+func d_udp_bad_length() (n) { n = 19 }
+func d_udp_bad_checksum() (n) { n = 20 }
+func d_tcp_bad() (n) { n = 21 }
+func d_tcp_reset_ignored() (n) { n = 22 }
+func d_reply_queue_full() (n) { n = 23 }
+func d_count() (n) { n = 24 }
+
+func drop_name(i) (s) {
+    names := "- runt oversize not_our_mac spoofed_mac ipv6 other_ethertype bad_arp arp_other_address ip_bad_header ip_options ip_bad_length ip_bad_checksum ip_fragment other_destination spoofed_source other_protocol icmp_bad icmp_not_echo udp_bad_length udp_bad_checksum tcp_bad tcp_reset_ignored reply_queue_full"
+    s = split(names, " ")[i]
+}
+
+func be16(p, o) (v) { v = (peek_u8(p, o) << 8) | peek_u8(p, o + 1) }
+func be32(p, o) (v) { v = (be16(p, o) << 16) | be16(p, o + 2) }
+func be48(p, o) (v) { v = (be16(p, o) << 32) | be32(p, o + 2) }
+func put16(p, o, v) {
+    poke_u8(p, o, (v >> 8) & 255)
+    poke_u8(p, o + 1, v & 255)
+}
+func put32(p, o, v) {
+    put16(p, o, (v >> 16) & 0xffff)
+    put16(p, o + 2, v & 0xffff)
+}
+func put48(p, o, v) {
+    put16(p, o, (v >> 32) & 0xffff)
+    put32(p, o + 2, v & 0xffffffff)
+}
+func copy_bytes(to, at, from, off, n) {
+    i := 0
+    for i < n {
+        poke_u8(to, at + i, peek_u8(from, off + i))
+        i = i + 1
+    }
+}
+
+// the ones' complement sum of RFC 1071, not yet folded
+func add_words(start, p, off, n) (s) {
+    s = start
+    i := 0
+    for i + 1 < n {
+        s = s + be16(p, off + i)
+        i = i + 2
+    }
+    if (n & 1) == 1 { s = s + (peek_u8(p, off + n - 1) << 8) }
+}
+
+// the checksum of a sum: 0 when the data already carried a right one
+func finish_sum(s0) (c) {
+    s := s0
+    for (s >> 16) != 0 { s = (s & 0xffff) + (s >> 16) }
+    c = s ^ 0xffff
+}
+
+// addresses, protocol and length that TCP and UDP checksums also cover
+func pseudo(src, dst, proto, n) (s) {
+    s = (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + proto + n
+}
+
+func eth_header(out, kind) {
+    put48(out, 0, guest_mac())
+    put48(out, 6, sup_mac())
+    put16(out, 12, kind)
+}
+
+// Ethernet and IPv4 headers for a payload already at out+34; returns the length
+func ip_header(out, proto, n) (length) {
+    eth_header(out, 0x0800)
+    poke_u8(out, 14, 0x45)
+    poke_u8(out, 15, 0)
+    put16(out, 16, 20 + n)
+    put16(out, 18, 0)
+    put16(out, 20, 0x4000)
+    poke_u8(out, 22, 64)
+    poke_u8(out, 23, proto)
+    put16(out, 24, 0)
+    put32(out, 26, sup_ip())
+    put32(out, 30, guest_ip())
+    put16(out, 24, finish_sum(add_words(0, out, 14, 20)))
+    length = 34 + n
+}
+
+func arp(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    if n < 42 || be16(f, 14) != 1 || be16(f, 16) != 0x0800 || peek_u8(f, 18) != 6 || peek_u8(f, 19) != 4 || be16(f, 20) != 1 { why = d_bad_arp()  return }
+    if be48(f, 22) != guest_mac() || be32(f, 28) != guest_ip() { why = d_spoofed_source()  return }
+    if be32(f, 38) != sup_ip() { why = d_arp_other_address()  return }
+    eth_header(out, 0x0806)
+    put16(out, 14, 1)
+    put16(out, 16, 0x0800)
+    poke_u8(out, 18, 6)
+    poke_u8(out, 19, 4)
+    put16(out, 20, 2)
+    put48(out, 22, sup_mac())
+    put32(out, 28, sup_ip())
+    put48(out, 32, guest_mac())
+    put32(out, 38, guest_ip())
+    length = 42
+}
+
+func icmp(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    if n < 8 || finish_sum(add_words(0, f, 34, n)) != 0 { why = d_icmp_bad()  return }
+    if peek_u8(f, 34) != 8 || peek_u8(f, 35) != 0 { why = d_icmp_not_echo()  return }
+    copy_bytes(out, 34, f, 34, n)
+    poke_u8(out, 34, 0)
+    put16(out, 36, 0)
+    put16(out, 36, finish_sum(add_words(0, out, 34, n)))
+    length = ip_header(out, 1, n)
+}
+
+// "port unreachable" quotes the offending IP header and 8 bytes of its data
+func unreachable(f, out) (length) {
+    poke_u8(out, 34, 3)
+    poke_u8(out, 35, 3)
+    put16(out, 36, 0)
+    put32(out, 38, 0)
+    copy_bytes(out, 42, f, 14, 28)
+    put16(out, 36, finish_sum(add_words(0, out, 34, 36)))
+    length = ip_header(out, 1, 36)
+}
+
+func udp(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    if n < 8 || be16(f, 38) != n { why = d_udp_bad_length()  return }
+    // a zero checksum means "not computed", which IPv4 allows
+    if be16(f, 40) != 0 && finish_sum(add_words(pseudo(guest_ip(), sup_ip(), 17, n), f, 34, n)) != 0 { why = d_udp_bad_checksum()  return }
+    if be16(f, 36) != 7 { length = unreachable(f, out)  return }
+    put16(out, 34, 7)
+    put16(out, 36, be16(f, 34))
+    put16(out, 38, n)
+    put16(out, 40, 0)
+    copy_bytes(out, 42, f, 42, n - 8)
+    c := finish_sum(add_words(pseudo(sup_ip(), guest_ip(), 17, n), out, 34, n))
+    if c == 0 { c = 0xffff }
+    put16(out, 40, c)
+    length = ip_header(out, 17, n)
+}
+
+// there is no TCP service: a well formed segment is answered with a reset
+func tcp(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    if n < 20 { why = d_tcp_bad()  return }
+    head := (peek_u8(f, 46) >> 4) * 4
+    if head < 20 || head > n || finish_sum(add_words(pseudo(guest_ip(), sup_ip(), 6, n), f, 34, n)) != 0 { why = d_tcp_bad()  return }
+    flags := peek_u8(f, 47)
+    if (flags & 4) != 0 { why = d_tcp_reset_ignored()  return }
+    seq := 0
+    ack := 0
+    out_flags := 4
+    if (flags & 16) != 0 { seq = be32(f, 42) }
+    else {
+        ack = (be32(f, 38) + n - head + ((flags >> 1) & 1) + (flags & 1)) & 0xffffffff
+        out_flags = 0x14
+    }
+    put16(out, 34, be16(f, 36))
+    put16(out, 36, be16(f, 34))
+    put32(out, 38, seq)
+    put32(out, 42, ack)
+    poke_u8(out, 46, 0x50)
+    poke_u8(out, 47, out_flags)
+    put32(out, 48, 0)
+    put16(out, 52, 0)
+    put16(out, 50, finish_sum(add_words(pseudo(sup_ip(), guest_ip(), 6, 20), out, 34, 20)))
+    length = ip_header(out, 6, 20)
+}
+
+func ipv4(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    if n < 34 || (peek_u8(f, 14) >> 4) != 4 || (peek_u8(f, 14) & 15) < 5 { why = d_ip_bad_header()  return }
+    if (peek_u8(f, 14) & 15) != 5 { why = d_ip_options()  return }
+    total := be16(f, 16)
+    // the frame may be padded past the packet, never shorter than it
+    if total < 20 || total > n - 14 { why = d_ip_bad_length()  return }
+    if finish_sum(add_words(0, f, 14, 20)) != 0 { why = d_ip_bad_checksum()  return }
+    if (be16(f, 20) & 0x3fff) != 0 { why = d_ip_fragment()  return }
+    // nothing is forwarded: any other destination ends here
+    if be32(f, 30) != sup_ip() { why = d_other_destination()  return }
+    if be32(f, 26) != guest_ip() { why = d_spoofed_source()  return }
+    proto := peek_u8(f, 23)
+    data := total - 20
+    if proto == 1 { length, why = icmp(f, data, out) }
+    else if proto == 17 { length, why = udp(f, data, out) }
+    else if proto == 6 { length, why = tcp(f, data, out) }
+    else { why = d_other_protocol() }
+}
+
+// respond reads the n-byte frame at f. It writes a reply at out and returns its
+// length, or returns 0 and why the frame was dropped.
+func respond(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    if n < 14 { why = d_runt()  return }
+    if n > frame_max() { why = d_oversize()  return }
+    if be48(f, 6) != guest_mac() { why = d_spoofed_mac()  return }
+    kind := be16(f, 12)
+    if kind == 0x86dd { why = d_ipv6()  return }
+    dst := be48(f, 0)
+    if dst != sup_mac() && (dst != 0xffffffffffff || kind != 0x0806) { why = d_not_our_mac()  return }
+    if kind == 0x0806 { length, why = arp(f, n, out) }
+    else if kind == 0x0800 { length, why = ipv4(f, n, out) }
+    else { why = d_other_ethertype() }
+}

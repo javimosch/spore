@@ -1,0 +1,51 @@
+# spore (working name)
+
+A small Linux KVM virtual machine supervisor written in MFL
+([machin](https://github.com/javimosch/machin)), with a C bridge for the system
+calls. The pair to `cell`: **cell shares the host's kernel; spore brings its own.**
+
+**A low-level learning project, not a product. No security claim:** it is not a
+proven isolation boundary. The name is a working name; trademark, domain and
+package names are not checked. Private, local, no license chosen.
+
+## What it does today
+
+One vCPU Linux guest with a serial console (16550), a virtio disk and a virtio
+network card. **The network ends in the supervisor:** it answers ARP, ping and a
+UDP echo, and resets TCP. No DNS, no internet, no socket. Internet access is in
+design: `../machina/kvm-egress/README.md`.
+
+Proven in earlier spikes with this same program source, in
+[machina](../machina/README.md) (`kvm-net`, `kvm-docker`): booting stock Ubuntu
+6.8, ext4 data surviving reboot and a killed supervisor, and Docker running a
+local container in the guest. Those full Linux checks **have not been rerun from
+this repo**. Multiple vCPUs and the bare-metal LLM boot were earlier spikes with
+other versions and are **not** features of this one.
+
+## Layout
+
+| path | holds |
+|---|---|
+| `src/` | the supervisor in MFL |
+| `bridge.h`, `bridge/` | the C bridge, one include chain |
+| `tests/` | small-guest protocol, device, flood and repeated-boot tests; `netpeer.py` is a separate Python peer by the same author |
+
+## Build and test
+
+Needs Linux x86-64, `machin`, a C compiler, `as`, `ld`, `objcopy`, `nm`, Python
+3, and `/dev/kvm` for the tests.
+
+    ./build.sh
+    tests/test.py build frames    # 69 cases
+    tests/test.py build device    # 40 cases
+    tests/test.py build flood
+    tests/test.py build cycles
+
+On 2026-11-30 all four passed with machin 0.148.0 in a disposable container. At
+setup the generated program source was byte-identical to machina's kvm-net build
+(one usage comment changed afterwards).
+
+## Not moved yet
+
+The planted-bug runs (`mutants.py`), the full Linux checks, the QEMU comparisons
+and the guest image scripts stay in machina; they depend on several spike folders.

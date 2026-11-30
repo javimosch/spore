@@ -1,0 +1,312 @@
+// A virtio block device over virtio-mmio (VIRTIO 1.2), one split queue, backed
+// by one open file. One thread owns it and works while the vCPU waits, so the
+// guest cannot change memory under it. Everything the guest says is checked.
+type Disk struct { fd int  size int  ro int  mem int  ram int  status int  dev_sel int  drv_sel int  drv_low int  drv_high int  queue_sel int  num int  ready int  desc int  avail int  used int  last_avail int  used_idx int  int_status int  level int  broken string  reads int  writes int  flushes int  io_errors int  refused int  bad_access int  irqs int }
+// one request's buffers, in chain order: first what we read, then what we write
+type Chain struct { raddr []int  rlen []int  waddr []int  wlen []int  rtotal int  wtotal int }
+
+func disk_base() (n) { n = 0xd0000000 }
+func disk_window() (n) { n = 4096 }
+func disk_irq() (n) { n = 5 }
+func queue_max() (n) { n = 256 }
+
+func new_disk(fd, size, ro, mem, ram) (d) {
+    d = Disk{fd: fd, size: size, ro: ro, mem: mem, ram: ram, status: 0, dev_sel: 0, drv_sel: 0, drv_low: 0, drv_high: 0, queue_sel: 0, num: 0, ready: 0, desc: 0, avail: 0, used: 0, last_avail: 0, used_idx: 0, int_status: 0, level: 0, broken: "", reads: 0, writes: 0, flushes: 0, io_errors: 0, refused: 0, bad_access: 0, irqs: 0}
+}
+
+// in_ram is the one test every guest address passes through. It cannot
+// overflow: len is bounded before it is subtracted.
+func in_ram(d, addr, length) (yes) {
+    yes = addr >= 0 && length >= 0 && length <= d.ram && addr <= d.ram - length
+}
+
+func device_reset(d0) (d) {
+    d = new_disk(d0.fd, d0.size, d0.ro, d0.mem, d0.ram)
+    d.level = d0.level
+    d.broken = d0.broken
+    d.reads = d0.reads
+    d.writes = d0.writes
+    d.flushes = d0.flushes
+    d.io_errors = d0.io_errors
+    d.refused = d0.refused
+    d.bad_access = d0.bad_access
+    d.irqs = d0.irqs
+}
+
+func offered(d, word) (bits) {
+    bits = 0
+    if word == 0 {
+        bits = 1 << kv_const("F_FLUSH")
+        if d.ro == 1 { bits = bits | (1 << kv_const("F_RO")) }
+    } else if word == 1 {
+        bits = 1 << (kv_const("F_VERSION_1") - 32)
+    }
+}
+
+// one byte of the configuration space: only the capacity, in 512-byte sectors
+func config_byte(d, at) (v) {
+    v = 0
+    if at >= 0 && at < 8 { v = ((d.size / 512) >> (8 * at)) & 255 }
+}
+
+func reg_read(d0, off, length) (d, value) {
+    d = d0
+    value = 0
+    if off >= kv_const("CONFIG") {
+        if length != 1 && length != 2 && length != 4 {
+            d.bad_access = d.bad_access + 1
+            return
+        }
+        i := 0
+        for i < length {
+            value = value | (config_byte(d, off - kv_const("CONFIG") + i) << (8 * i))
+            i = i + 1
+        }
+        return
+    }
+    if length != 4 || off % 4 != 0 {
+        d.bad_access = d.bad_access + 1
+        return
+    }
+    if off == kv_const("MAGIC") { value = 0x74726976 }
+    else if off == kv_const("VERSION") { value = 2 }
+    else if off == kv_const("DEVICE_ID") { value = 2 }
+    else if off == kv_const("VENDOR_ID") { value = 0x4d434e41 }
+    else if off == kv_const("DEVICE_FEATURES") { value = offered(d, d.dev_sel) }
+    else if off == kv_const("QUEUE_NUM_MAX") {
+        if d.queue_sel == 0 { value = queue_max() }
+    } else if off == kv_const("QUEUE_READY") {
+        if d.queue_sel == 0 { value = d.ready }
+    } else if off == kv_const("INTERRUPT_STATUS") { value = d.int_status }
+    else if off == kv_const("STATUS") { value = d.status }
+    else if off == kv_const("CONFIG_GENERATION") { value = 0 }
+    else { d.bad_access = d.bad_access + 1 }
+}
+
+func set_low(old, value) (v) { v = ((old >> 32) << 32) | value }
+func set_high(old, value) (v) { v = (old & 0xffffffff) | (value << 32) }
+
+// the three rings must lie in RAM, aligned, before the queue can be used
+func queue_problem(d) (why) {
+    why = ""
+    n := d.num
+    if n < 1 || n > queue_max() || (n & (n - 1)) != 0 { why = "bad queue size " + str(n) }
+    else if in_ram(d, d.desc, 16 * n) == false || d.desc % 16 != 0 { why = "descriptor table outside memory or misaligned" }
+    else if in_ram(d, d.avail, 6 + 2 * n) == false || d.avail % 2 != 0 { why = "available ring outside memory or misaligned" }
+    else if in_ram(d, d.used, 6 + 8 * n) == false || d.used % 4 != 0 { why = "used ring outside memory or misaligned" }
+}
+
+func walk(d, head) (c, why) {
+    c = Chain{raddr: []int{}, rlen: []int{}, waddr: []int{}, wlen: []int{}, rtotal: 0, wtotal: 0}
+    why = ""
+    index := head
+    seen := 0
+    for why == "" {
+        if index < 0 || index >= d.num { why = "descriptor index " + str(index) + " outside the table"  return }
+        seen = seen + 1
+        if seen > d.num { why = "descriptor chain longer than the queue (a loop)"  return }
+        e := d.mem + d.desc + 16 * index
+        addr := peek_u64(e, 0)
+        length := peek_u32(e, 8)
+        flags := peek_u16(e, 12)
+        if (flags & kv_const("DESC_F_INDIRECT")) != 0 { why = "indirect descriptor, which was not offered"  return }
+        if in_ram(d, addr, length) == false { why = "buffer outside memory: " + str(addr) + " length " + str(length)  return }
+        if (flags & kv_const("DESC_F_WRITE")) != 0 {
+            c.waddr = append(c.waddr, addr)
+            c.wlen = append(c.wlen, length)
+            c.wtotal = c.wtotal + length
+        } else {
+            if len(c.waddr) > 0 { why = "device-readable buffer after a writable one"  return }
+            c.raddr = append(c.raddr, addr)
+            c.rlen = append(c.rlen, length)
+            c.rtotal = c.rtotal + length
+        }
+        if (flags & kv_const("DESC_F_NEXT")) == 0 { return }
+        index = peek_u16(e, 14)
+    }
+}
+
+// copy the first n readable bytes (the header may be split across buffers)
+func gather(d, c, into, n) {
+    done := 0
+    i := 0
+    for done < n && i < len(c.raddr) {
+        j := 0
+        for done < n && j < c.rlen[i] {
+            poke_u8(into, done, peek_u8(d.mem, c.raddr[i] + j))
+            done = done + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+// put one byte at position `at` of the writable part
+func put_writable(d, c, at, value) {
+    left := at
+    i := 0
+    for i < len(c.waddr) {
+        if left < c.wlen[i] {
+            poke_u8(d.mem, c.waddr[i] + left, value)
+            return
+        }
+        left = left - c.wlen[i]
+        i = i + 1
+    }
+}
+
+// move data between the file and the buffers. `skip` bytes of the list are not
+// data (the header on a write), `n` bytes are, starting at file offset `off`.
+func transfer(d, addrs, lens, skip, n, off, to_disk) (ok) {
+    ok = true
+    passed := 0
+    moved := 0
+    i := 0
+    for ok && moved < n && i < len(addrs) {
+        start := 0
+        if passed < skip {
+            start = skip - passed
+            if start > lens[i] { start = lens[i] }
+        }
+        passed = passed + start
+        take := lens[i] - start
+        if take > n - moved { take = n - moved }
+        if take > 0 {
+            if to_disk { ok = kd_pwrite(d.fd, d.mem + addrs[i] + start, take, off + moved) == 0 }
+            else { ok = kd_pread(d.fd, d.mem + addrs[i] + start, take, off + moved) == 0 }
+            moved = moved + take
+        }
+        i = i + 1
+    }
+    if moved != n { ok = false }
+}
+
+// the sector range must be inside the disk; written so nothing can overflow
+func in_disk(d, sector, bytes_wanted) (yes) {
+    sectors := d.size / 512
+    count := bytes_wanted / 512
+    yes = bytes_wanted % 512 == 0 && sector >= 0 && count <= sectors && sector <= sectors - count
+}
+
+// perform one well formed request: returns the status byte and how many bytes
+// were written into the writable buffers (status included)
+func perform(d0, c, kind, sector) (d, status, written) {
+    d = d0
+    status = kv_const("S_IOERR")
+    written = 1
+    if kind == kv_const("T_IN") {
+        n := c.wtotal - 1
+        if c.rtotal != 16 || in_disk(d, sector, n) == false { d.refused = d.refused + 1 }
+        else if transfer(d, c.waddr, c.wlen, 0, n, sector * 512, false) {
+            status = kv_const("S_OK")
+            written = n + 1
+            d.reads = d.reads + 1
+        } else { d.io_errors = d.io_errors + 1 }
+    } else if kind == kv_const("T_OUT") {
+        n := c.rtotal - 16
+        if d.ro == 1 || c.wtotal != 1 || in_disk(d, sector, n) == false { d.refused = d.refused + 1 }
+        else if transfer(d, c.raddr, c.rlen, 16, n, sector * 512, true) {
+            status = kv_const("S_OK")
+            d.writes = d.writes + 1
+        } else { d.io_errors = d.io_errors + 1 }
+    } else if kind == kv_const("T_FLUSH") {
+        // the guest hears success only after fdatasync has returned it
+        d.flushes = d.flushes + 1
+        if kd_fdatasync(d.fd) == 0 { status = kv_const("S_OK") }
+        else { d.io_errors = d.io_errors + 1 }
+    } else if kind == kv_const("T_GET_ID") {
+        id := bytes("machina-disk")
+        i := 0
+        for i < 20 && i < c.wtotal - 1 {
+            v := 0
+            if i < len(id) { v = byte_at(id, i) }
+            put_writable(d, c, i, v)
+            i = i + 1
+        }
+        status = kv_const("S_OK")
+        written = i + 1
+    } else {
+        status = kv_const("S_UNSUPP")
+        d.refused = d.refused + 1
+    }
+}
+
+// serve every request the driver has made available
+func service(d0) (d) {
+    d = d0
+    if (d.status & kv_const("DRIVER_OK")) == 0 || d.ready != 1 { d.broken = "notified before the driver and queue were ready"  return }
+    idx := peek_u16(d.mem + d.avail, 2)
+    pending := (idx - d.last_avail) & 0xffff
+    if pending > d.num { d.broken = "available index jumped by " + str(pending)  return }
+    header := alloc(16)
+    done := 0
+    for done < pending && d.broken == "" {
+        head := peek_u16(d.mem + d.avail, 4 + 2 * (d.last_avail % d.num))
+        c, why := walk(d, head)
+        if why == "" && (c.rtotal < 16 || c.wtotal < 1) { why = "request without a whole header and a status byte" }
+        if why != "" {
+            d.broken = why
+        } else {
+            gather(d, c, header, 16)
+            u, status, written := perform(d, c, peek_u32(header, 0), peek_u64(header, 8))
+            d = u
+            put_writable(d, c, c.wtotal - 1, status)
+            // the entry first, then the index that publishes it
+            slot := 4 + 8 * (d.used_idx % d.num)
+            poke_u32(d.mem + d.used, slot, head)
+            poke_u32(d.mem + d.used, slot + 4, written)
+            d.used_idx = (d.used_idx + 1) & 0xffff
+            poke_u16(d.mem + d.used, 2, d.used_idx)
+            d.last_avail = (d.last_avail + 1) & 0xffff
+            d.int_status = d.int_status | 1
+        }
+        done = done + 1
+    }
+    free(header)
+}
+
+func reg_write(d0, off, length, value) (d) {
+    d = d0
+    if length != 4 || off % 4 != 0 || off >= kv_const("CONFIG") {
+        d.bad_access = d.bad_access + 1
+        return
+    }
+    q := d.queue_sel == 0
+    if off == kv_const("DEVICE_FEATURES_SEL") { d.dev_sel = value }
+    else if off == kv_const("DRIVER_FEATURES_SEL") { d.drv_sel = value }
+    else if off == kv_const("DRIVER_FEATURES") {
+        if d.drv_sel == 0 { d.drv_low = value }
+        else if d.drv_sel == 1 { d.drv_high = value }
+    } else if off == kv_const("QUEUE_SEL") { d.queue_sel = value }
+    else if off == kv_const("QUEUE_NUM") {
+        if q && d.ready == 0 { d.num = value }
+    } else if off == kv_const("QUEUE_READY") {
+        if q {
+            if (value & 1) == 1 {
+                why := queue_problem(d)
+                if why != "" { d.broken = why }
+                else { d.ready = 1 }
+            } else { d.ready = 0 }
+        }
+    } else if off == kv_const("DESC_LOW") { if q && d.ready == 0 { d.desc = set_low(d.desc, value) } }
+    else if off == kv_const("DESC_HIGH") { if q && d.ready == 0 { d.desc = set_high(d.desc, value) } }
+    else if off == kv_const("AVAIL_LOW") { if q && d.ready == 0 { d.avail = set_low(d.avail, value) } }
+    else if off == kv_const("AVAIL_HIGH") { if q && d.ready == 0 { d.avail = set_high(d.avail, value) } }
+    else if off == kv_const("USED_LOW") { if q && d.ready == 0 { d.used = set_low(d.used, value) } }
+    else if off == kv_const("USED_HIGH") { if q && d.ready == 0 { d.used = set_high(d.used, value) } }
+    else if off == kv_const("QUEUE_NOTIFY") {
+        if value == 0 { d = service(d) }
+    } else if off == kv_const("INTERRUPT_ACK") { d.int_status = d.int_status & (value ^ 0xffffffff) }
+    else if off == kv_const("STATUS") {
+        if value == 0 { d = device_reset(d) }
+        else {
+            next := value
+            // refuse features we did not offer, or a driver without VERSION_1
+            if (next & kv_const("FEATURES_OK")) != 0 && (d.status & kv_const("FEATURES_OK")) == 0 {
+                extra := (d.drv_low & (offered(d, 0) ^ 0xffffffff)) | (d.drv_high & (offered(d, 1) ^ 0xffffffff))
+                if extra != 0 || (d.drv_high & offered(d, 1)) == 0 { next = next ^ kv_const("FEATURES_OK") }
+            }
+            d.status = next
+        }
+    } else { d.bad_access = d.bad_access + 1 }
+}

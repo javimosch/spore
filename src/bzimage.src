@@ -1,0 +1,40 @@
+// The Linux x86 boot protocol, 32-bit entry (Documentation/arch/x86/boot.rst).
+// The kernel file is untrusted: sizes are checked before use.
+type Kernel struct { pm_at int  pm_size int  header_end int  need_end int  addr_max int  cmdline_max int }
+
+func u16at(b, o) (v) { v = byte_at(b, o) | (byte_at(b, o + 1) << 8) }
+func u32at(b, o) (v) { v = u16at(b, o) | (u16at(b, o + 2) << 16) }
+func u64at(b, o) (v) { v = u32at(b, o) | (u32at(b, o + 4) << 32) }
+
+func kernel_at() (n) { n = 0x100000 }
+
+func parse_bzimage(b, ram) (k, err) {
+    k = Kernel{pm_at: 0, pm_size: 0, header_end: 0, need_end: 0, addr_max: 0, cmdline_max: 0}
+    err = ""
+    if len(b) < 0x290 { err = "not a bzImage: too short"  return }
+    if u16at(b, 0x1fe) != 0xaa55 || u32at(b, 0x202) != 0x53726448 { err = "not a bzImage: no boot flag or HdrS magic"  return }
+    if u16at(b, 0x206) < 0x20a { err = "boot protocol older than 2.10"  return }
+    if (byte_at(b, 0x211) & 1) == 0 { err = "kernel is not loaded high"  return }
+    sectors := byte_at(b, 0x1f1)
+    if sectors == 0 { sectors = 4 }
+    k.pm_at = (sectors + 1) * 512
+    k.pm_size = len(b) - k.pm_at
+    if k.pm_size <= 0 || u32at(b, 0x1f4) * 16 > k.pm_size { err = "kernel file is truncated"  return }
+    k.header_end = 0x202 + byte_at(b, 0x201)
+    if k.header_end < 0x264 || k.header_end > 0x290 { err = "setup header has an unexpected length"  return }
+    // the kernel unpacks at its preferred address and says how much room it needs
+    k.need_end = u64at(b, 0x258) + u32at(b, 0x260)
+    if kernel_at() + k.pm_size > k.need_end { k.need_end = kernel_at() + k.pm_size }
+    if k.need_end <= 0 || k.need_end > ram { err = "kernel needs memory up to " + str(k.need_end) + ", guest has " + str(ram)  return }
+    k.addr_max = u32at(b, 0x22c)
+    k.cmdline_max = u32at(b, 0x238)
+}
+
+// where the initramfs goes: as high as allowed, and above the kernel's room
+func place_initrd(k, ram, size) (at, err) {
+    err = ""
+    top := ram
+    if k.addr_max + 1 < top { top = k.addr_max + 1 }
+    at = ((top - size) / 4096) * 4096
+    if size > top || at < k.need_end { err = "initramfs does not fit above the kernel" }
+}

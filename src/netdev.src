@@ -1,0 +1,346 @@
+// A virtio network card over virtio-mmio: queue 0 receives, queue 1 transmits.
+// One thread owns it and works while the vCPU waits. It allocates nothing per
+// frame (a flood must not grow memory): chains are walked into a fixed table
+// and replies wait in a fixed ring.
+type Queue struct { num int  ready int  desc int  avail int  used int  last int  used_idx int }
+type Net struct { mem int  ram int  status int  dev_sel int  drv_sel int  drv_low int  drv_high int  queue_sel int  rx Queue  tx Queue  int_status int  level int  broken string  ring int  head int  tail int  peak int  frame_in int  frame_out int  segs int  counts int  from_guest int  to_guest int  bad_access int  irqs int  capture string  capture_at int  capture_buf int }
+
+func net_base() (n) { n = 0xd0001000 }
+func net_irq() (n) { n = 6 }
+func slots() (n) { n = 64 }
+func slot_size() (n) { n = 1536 }
+func hdr_size() (n) { n = 12 }
+
+func empty_queue() (q) { q = Queue{num: 0, ready: 0, desc: 0, avail: 0, used: 0, last: 0, used_idx: 0} }
+
+// the buffers live as long as one guest; free_net releases them
+func new_net(mem, ram, capture) (d) {
+    d = Net{mem: mem, ram: ram, status: 0, dev_sel: 0, drv_sel: 0, drv_low: 0, drv_high: 0, queue_sel: 0, rx: empty_queue(), tx: empty_queue(), int_status: 0, level: 0, broken: "", ring: alloc(slots() * slot_size()), head: 0, tail: 0, peak: 0, frame_in: alloc(2048), frame_out: alloc(2048), segs: alloc(256 * 16), counts: alloc(d_count() * 8), from_guest: 0, to_guest: 0, bad_access: 0, irqs: 0, capture: capture, capture_at: 0, capture_buf: alloc(2048)}
+}
+
+func free_net(d) {
+    free(d.ring)
+    free(d.frame_in)
+    free(d.frame_out)
+    free(d.segs)
+    free(d.counts)
+    free(d.capture_buf)
+}
+
+func dropped(d, why) { poke_u64(d.counts, why * 8, peek_u64(d.counts, why * 8) + 1) }
+
+func drop_list(d) (s) {
+    parts := []string{}
+    i := 1
+    for i < d_count() {
+        n := peek_u64(d.counts, i * 8)
+        if n > 0 { parts = append(parts, drop_name(i) + ":" + str(n)) }
+        i = i + 1
+    }
+    s = join(parts, " ")
+}
+
+func net_in_ram(d, addr, length) (yes) { yes = addr >= 0 && length >= 0 && length <= d.ram && addr <= d.ram - length }
+
+// a pcap file: a global header, then each frame with a 16-byte record header
+func capture_start(d0) (d) {
+    d = d0
+    if d.capture == "" { return }
+    h := d.capture_buf
+    poke_u32(h, 0, 0xa1b2c3d4)
+    poke_u16(h, 4, 2)
+    poke_u16(h, 6, 4)
+    poke_u64(h, 8, 0)
+    poke_u32(h, 16, 65535)
+    poke_u32(h, 20, 1)
+    arena {
+        _ := write_file_at(d.capture, 0, ptr_bytes(h, 24))
+    }
+    d.capture_at = 24
+}
+
+func capture_frame(d0, from, n) (d) {
+    d = d0
+    if d.capture == "" { return }
+    h := d.capture_buf
+    t := now_ms()
+    poke_u32(h, 0, t / 1000)
+    poke_u32(h, 4, (t % 1000) * 1000)
+    poke_u32(h, 8, n)
+    poke_u32(h, 12, n)
+    copy_bytes(h, 16, from, 0, n)
+    arena {
+        _ := write_file_at(d.capture, d.capture_at, ptr_bytes(h, 16 + n))
+    }
+    d.capture_at = d.capture_at + 16 + n
+}
+
+// walk fills the segment table with one chain's buffers: (address, length)
+func net_walk(d, q, head) (count, total, writable, why) {
+    count = 0
+    total = 0
+    writable = 0
+    why = ""
+    index := head
+    for why == "" {
+        if index < 0 || index >= q.num { why = "descriptor index " + str(index) + " outside the table"  return }
+        if count >= q.num { why = "descriptor chain longer than the queue (a loop)"  return }
+        e := d.mem + q.desc + 16 * index
+        addr := peek_u64(e, 0)
+        length := peek_u32(e, 8)
+        flags := peek_u16(e, 12)
+        if (flags & kv_const("DESC_F_INDIRECT")) != 0 { why = "indirect descriptor, which was not offered"  return }
+        if net_in_ram(d, addr, length) == false { why = "buffer outside memory: " + str(addr) + " length " + str(length)  return }
+        if (flags & kv_const("DESC_F_WRITE")) != 0 { writable = writable + 1 }
+        poke_u64(d.segs, count * 16, addr)
+        poke_u64(d.segs, count * 16 + 8, length)
+        count = count + 1
+        total = total + length
+        if (flags & kv_const("DESC_F_NEXT")) == 0 { return }
+        index = peek_u16(e, 14)
+    }
+}
+
+// how many chains the driver has offered; an impossible number is an attack
+func offered_chains(d, q) (pending, why) {
+    why = ""
+    pending = (peek_u16(d.mem + q.avail, 2) - q.last) & 0xffff
+    if pending > q.num { why = "available index jumped by " + str(pending) }
+}
+
+func complete(d, q0, head, written) (q) {
+    q = q0
+    slot := 4 + 8 * (q.used_idx % q.num)
+    poke_u32(d.mem + q.used, slot, head)
+    poke_u32(d.mem + q.used, slot + 4, written)
+    q.used_idx = (q.used_idx + 1) & 0xffff
+    poke_u16(d.mem + q.used, 2, q.used_idx)
+    q.last = (q.last + 1) & 0xffff
+}
+
+// queue a reply for the guest; a full ring drops it
+func enqueue(d0, n) (d) {
+    d = d0
+    if d.tail - d.head >= slots() { dropped(d, d_reply_queue_full())  return }
+    s := d.ring + (d.tail % slots()) * slot_size()
+    poke_u32(s, 0, n)
+    copy_bytes(s, 16, d.frame_out, 0, n)
+    d.tail = d.tail + 1
+    if d.tail - d.head > d.peak { d.peak = d.tail - d.head }
+}
+
+// move waiting replies into the receive buffers the guest has posted
+func deliver(d0) (d) {
+    d = d0
+    if d.rx.ready != 1 { return }
+    // checked even with nothing to deliver: a broken ring is never ignored
+    _, broken_ring := offered_chains(d, d.rx)
+    if broken_ring != "" { d.broken = broken_ring  return }
+    for d.head < d.tail && d.broken == "" {
+        pending, bad := offered_chains(d, d.rx)
+        if bad != "" { d.broken = bad  return }
+        if pending == 0 { return }
+        first := peek_u16(d.mem + d.rx.avail, 4 + 2 * (d.rx.last % d.rx.num))
+        count, total, writable, why := net_walk(d, d.rx, first)
+        if why != "" { d.broken = why  return }
+        s := d.ring + (d.head % slots()) * slot_size()
+        n := peek_u32(s, 0)
+        if writable != count { d.broken = "a device-readable buffer in the receive queue"  return }
+        if total < hdr_size() + n { d.broken = "receive buffer too small: " + str(total) + " for " + str(hdr_size() + n)  return }
+        // header (all zero but num_buffers = 1), then the frame, across buffers
+        at := 0
+        i := 0
+        for i < count && at < hdr_size() + n {
+            addr := peek_u64(d.segs, i * 16)
+            length := peek_u64(d.segs, i * 16 + 8)
+            j := 0
+            for j < length && at < hdr_size() + n {
+                v := 0
+                if at == 10 { v = 1 }
+                if at >= hdr_size() { v = peek_u8(s, 16 + at - hdr_size()) }
+                poke_u8(d.mem + addr, j, v)
+                at = at + 1
+                j = j + 1
+            }
+            i = i + 1
+        }
+        d.rx = complete(d, d.rx, first, at)
+        d.head = d.head + 1
+        d.to_guest = d.to_guest + 1
+        d.int_status = d.int_status | 1
+    }
+}
+
+// take every frame the guest has queued to send and give each to the network
+func transmit(d0) (d) {
+    d = d0
+    pending, bad := offered_chains(d, d.tx)
+    if bad != "" { d.broken = bad  return }
+    done := 0
+    for done < pending && d.broken == "" {
+        first := peek_u16(d.mem + d.tx.avail, 4 + 2 * (d.tx.last % d.tx.num))
+        count, total, writable, why := net_walk(d, d.tx, first)
+        if why == "" && writable != 0 { why = "a device-writable buffer in the transmit queue" }
+        if why == "" && total < hdr_size() { why = "a transmit buffer shorter than the packet header" }
+        if why != "" { d.broken = why  return }
+        n := total - hdr_size()
+        d.from_guest = d.from_guest + 1
+        if n > frame_max() { dropped(d, d_oversize()) }
+        else {
+            // skip the 12-byte header, wherever the buffer boundaries fall
+            at := 0
+            i := 0
+            for i < count {
+                addr := peek_u64(d.segs, i * 16)
+                length := peek_u64(d.segs, i * 16 + 8)
+                j := 0
+                for j < length {
+                    if at >= hdr_size() { poke_u8(d.frame_in, at - hdr_size(), peek_u8(d.mem + addr, j)) }
+                    at = at + 1
+                    j = j + 1
+                }
+                i = i + 1
+            }
+            d = capture_frame(d, d.frame_in, n)
+            length, dropped_for := respond(d.frame_in, n, d.frame_out)
+            if length > 0 {
+                d = capture_frame(d, d.frame_out, length)
+                d = enqueue(d, length)
+            } else { dropped(d, dropped_for) }
+        }
+        d.tx = complete(d, d.tx, first, 0)
+        d.int_status = d.int_status | 1
+        // hand replies over as they come, so a burst can use the posted buffers
+        d = deliver(d)
+        done = done + 1
+    }
+}
+
+func net_offered(word) (bits) {
+    bits = 0
+    if word == 0 { bits = 1 << kn_const("F_MAC") }
+    else if word == 1 { bits = 1 << (kv_const("F_VERSION_1") - 32) }
+}
+
+func selected(d) (q) {
+    q = d.rx
+    if d.queue_sel == 1 { q = d.tx }
+}
+
+func store(d0, q) (d) {
+    d = d0
+    if d.queue_sel == 0 { d.rx = q }
+    else if d.queue_sel == 1 { d.tx = q }
+}
+
+func net_reg_read(d0, off, length) (d, value) {
+    d = d0
+    value = 0
+    if off >= kv_const("CONFIG") {
+        if length != 1 && length != 2 && length != 4 { d.bad_access = d.bad_access + 1  return }
+        i := 0
+        for i < length {
+            at := off - kv_const("CONFIG") + i
+            if at < 6 { value = value | (((guest_mac() >> (8 * (5 - at))) & 255) << (8 * i)) }
+            i = i + 1
+        }
+        return
+    }
+    if length != 4 || off % 4 != 0 { d.bad_access = d.bad_access + 1  return }
+    if off == kv_const("MAGIC") { value = 0x74726976 }
+    else if off == kv_const("VERSION") { value = 2 }
+    else if off == kv_const("DEVICE_ID") { value = 1 }
+    else if off == kv_const("VENDOR_ID") { value = 0x4d434e41 }
+    else if off == kv_const("DEVICE_FEATURES") { value = net_offered(d.dev_sel) }
+    else if off == kv_const("QUEUE_NUM_MAX") {
+        if d.queue_sel < 2 { value = 256 }
+    } else if off == kv_const("QUEUE_READY") {
+        if d.queue_sel < 2 {
+            q := selected(d)
+            value = q.ready
+        }
+    } else if off == kv_const("INTERRUPT_STATUS") { value = d.int_status }
+    else if off == kv_const("STATUS") { value = d.status }
+    else if off == kv_const("CONFIG_GENERATION") { value = 0 }
+    else { d.bad_access = d.bad_access + 1 }
+}
+
+func net_queue_problem(d, q) (why) {
+    why = ""
+    n := q.num
+    if n < 1 || n > 256 || (n & (n - 1)) != 0 { why = "bad queue size " + str(n) }
+    else if net_in_ram(d, q.desc, 16 * n) == false || q.desc % 16 != 0 { why = "descriptor table outside memory or misaligned" }
+    else if net_in_ram(d, q.avail, 6 + 2 * n) == false || q.avail % 2 != 0 { why = "available ring outside memory or misaligned" }
+    else if net_in_ram(d, q.used, 6 + 8 * n) == false || q.used % 4 != 0 { why = "used ring outside memory or misaligned" }
+}
+
+// a reset forgets the driver, its queues and any replies still waiting
+func net_reset(d0) (d) {
+    d = d0
+    d.status = 0
+    d.dev_sel = 0
+    d.drv_sel = 0
+    d.drv_low = 0
+    d.drv_high = 0
+    d.queue_sel = 0
+    d.rx = empty_queue()
+    d.tx = empty_queue()
+    d.int_status = 0
+    d.head = 0
+    d.tail = 0
+}
+
+func net_reg_write(d0, off, length, value) (d) {
+    d = d0
+    if length != 4 || off % 4 != 0 || off >= kv_const("CONFIG") { d.bad_access = d.bad_access + 1  return }
+    if off == kv_const("DEVICE_FEATURES_SEL") { d.dev_sel = value }
+    else if off == kv_const("DRIVER_FEATURES_SEL") { d.drv_sel = value }
+    else if off == kv_const("DRIVER_FEATURES") {
+        if d.drv_sel == 0 { d.drv_low = value }
+        else if d.drv_sel == 1 { d.drv_high = value }
+    } else if off == kv_const("QUEUE_SEL") { d.queue_sel = value }
+    else if off == kv_const("QUEUE_NUM") || off == kv_const("DESC_LOW") || off == kv_const("DESC_HIGH") || off == kv_const("AVAIL_LOW") || off == kv_const("AVAIL_HIGH") || off == kv_const("USED_LOW") || off == kv_const("USED_HIGH") {
+        if d.queue_sel < 2 {
+            q := selected(d)
+            if q.ready == 0 {
+                if off == kv_const("QUEUE_NUM") { q.num = value }
+                else if off == kv_const("DESC_LOW") { q.desc = set_low(q.desc, value) }
+                else if off == kv_const("DESC_HIGH") { q.desc = set_high(q.desc, value) }
+                else if off == kv_const("AVAIL_LOW") { q.avail = set_low(q.avail, value) }
+                else if off == kv_const("AVAIL_HIGH") { q.avail = set_high(q.avail, value) }
+                else if off == kv_const("USED_LOW") { q.used = set_low(q.used, value) }
+                else { q.used = set_high(q.used, value) }
+                d = store(d, q)
+            }
+        }
+    } else if off == kv_const("QUEUE_READY") {
+        if d.queue_sel < 2 {
+            qr := selected(d)
+            if (value & 1) == 1 {
+                why := net_queue_problem(d, qr)
+                if why != "" { d.broken = why }
+                else { qr.ready = 1 }
+            } else { qr.ready = 0 }
+            d = store(d, qr)
+        }
+    } else if off == kv_const("QUEUE_NOTIFY") {
+        if value < 2 {
+            nq := d.rx
+            if value == 1 { nq = d.tx }
+            if (d.status & kv_const("DRIVER_OK")) == 0 || nq.ready != 1 { d.broken = "notified before the driver and queue were ready" }
+            else if value == 1 { d = transmit(d) }
+            else { d = deliver(d) }
+        }
+    } else if off == kv_const("INTERRUPT_ACK") { d.int_status = d.int_status & (value ^ 0xffffffff) }
+    else if off == kv_const("STATUS") {
+        if value == 0 { d = net_reset(d) }
+        else {
+            next := value
+            if (next & kv_const("FEATURES_OK")) != 0 && (d.status & kv_const("FEATURES_OK")) == 0 {
+                extra := (d.drv_low & (net_offered(0) ^ 0xffffffff)) | (d.drv_high & (net_offered(1) ^ 0xffffffff))
+                if extra != 0 || (d.drv_high & net_offered(1)) == 0 { next = next ^ kv_const("FEATURES_OK") }
+            }
+            d.status = next
+        }
+    } else { d.bad_access = d.bad_access + 1 }
+}

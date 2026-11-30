@@ -1,0 +1,724 @@
+// kvm-disk's monitor with a network card (netdev.src). Three helper
+// threads feed ONE channel the main thread blocks on: the vCPU (port accesses),
+// stdin (bytes for the guest) and a ticker (so the deadline can be checked).
+// Only the main thread touches the serial port and the run's result.
+extern "kvmbridge" {
+    cflags "-I."
+    header "bridge.h"
+    fn kh_open(string) int
+    fn kh_close(int) int
+    fn kh_ioctl(int, int, int) int
+    fn kh_mmap(int, int) int
+    fn kh_munmap(int, int) int
+    fn kh_error(int) string
+    fn kh_const(string) int
+    fn kl_const(string) int
+    fn ks_const(string) int
+    fn kx_const(string) int
+    fn kt_reset() int
+    fn kt_enter(int, int)
+    fn kt_leave(int)
+    fn kt_stopping(int) int
+    fn kt_kick(int)
+    fn kd_open(string, int) int
+    fn kd_is_regular(int) int
+    fn kd_size(int) int
+    fn kd_lock(int, int) int
+    fn kd_pread(int, int, int, int) int
+    fn kd_pwrite(int, int, int, int) int
+    fn kd_fdatasync(int) int
+    fn kd_dup(int) int
+    fn kv_const(string) int
+    fn kn_const(string) int
+}
+
+type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string }
+type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int }
+type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int }
+// what the main thread keeps while a guest runs
+type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net }
+
+func zero_page() (n) { n = 0x10000 }
+func cmdline_at() (n) { n = 0x20000 }
+func gdt_at() (n) { n = 0x500 }
+func line_max() (n) { n = 4096 }
+
+func fail(what, code) (msg) { msg = what + ": " + kh_error(code) }
+
+func destroy(v) {
+    if v.disk_irq_fd >= 0 { _ = kh_close(v.disk_irq_fd) }
+    if v.net_irq_fd >= 0 { _ = kh_close(v.net_irq_fd) }
+    if v.run != 0 { _ = kh_munmap(v.run, v.run_size) }
+    if v.fd >= 0 { _ = kh_close(v.fd) }
+    if v.vm >= 0 { _ = kh_close(v.vm) }
+    if v.kvm >= 0 { _ = kh_close(v.kvm) }
+    if v.mem != 0 { _ = kh_munmap(v.mem, v.mem_size) }
+    // closing the file also drops its lock
+    if v.disk_fd >= 0 { _ = kh_close(v.disk_fd) }
+}
+
+// open_disk accepts only an ordinary file, of whole sectors, that nothing else
+// holds. A mistyped path must never reach a real disk.
+func open_disk(path, ro) (fd, size, err) {
+    fd = -1
+    size = 0
+    err = ""
+    r := kd_open(path, ro)
+    if r < 0 { err = fail("open disk " + path, r)  return }
+    if kd_is_regular(r) == 0 { err = "disk is not a regular file: " + path }
+    else {
+        size = kd_size(r)
+        if size < 512 || size % 512 != 0 { err = "disk size " + str(size) + " is not a whole number of sectors" }
+        else {
+            exclusive := 1
+            if ro == 1 { exclusive = 0 }
+            l := kd_lock(r, exclusive)
+            if l < 0 { err = fail("disk is in use", l) }
+        }
+    }
+    if err != "" { _ = kh_close(r) }
+    else { fd = r }
+}
+
+func write_boot(cfg, k, initrd_at, mem) {
+    i := k.pm_at
+    for i < len(cfg.image) {
+        poke_u8(mem, kernel_at() + i - k.pm_at, byte_at(cfg.image, i))
+        i = i + 1
+    }
+    z := zero_page()
+    i = 0x1f1
+    for i < k.header_end {
+        poke_u8(mem, z + i, byte_at(cfg.image, i))
+        i = i + 1
+    }
+    poke_u8(mem, z + 0x210, 0xff)
+    if cfg.initrd_size > 0 {
+        poke_u32(mem, z + 0x218, initrd_at)
+        poke_u32(mem, z + 0x21c, cfg.initrd_size)
+    }
+    poke_u32(mem, z + 0x228, cmdline_at())
+    text := bytes(cfg.cmdline)
+    i = 0
+    for i < len(text) {
+        poke_u8(mem, cmdline_at() + i, byte_at(text, i))
+        i = i + 1
+    }
+    // e820: usable memory below 640 KiB and from 1 MiB up
+    poke_u8(mem, z + 0x1e8, 2)
+    e := z + 0x2d0
+    poke_u64(mem, e, 0)
+    poke_u64(mem, e + 8, 0x9fc00)
+    poke_u32(mem, e + 16, 1)
+    poke_u64(mem, e + 20, 0x100000)
+    poke_u64(mem, e + 28, cfg.ram - 0x100000)
+    poke_u32(mem, e + 36, 1)
+    // the descriptors the boot protocol names: code at 0x10, data at 0x18
+    poke_u64(mem, gdt_at(), 0)
+    poke_u64(mem, gdt_at() + 8, 0)
+    poke_u64(mem, gdt_at() + 16, 0x00cf9a000000ffff)
+    poke_u64(mem, gdt_at() + 24, 0x00cf92000000ffff)
+}
+
+func flat_segment(sregs, name, selector, kind) {
+    s := sregs + kl_const(name)
+    poke_u64(s, kl_const("seg.base"), 0)
+    poke_u32(s, kl_const("seg.limit"), 0xffffffff)
+    poke_u16(s, kl_const("seg.selector"), selector)
+    poke_u8(s, kl_const("seg.type"), kind)
+    poke_u8(s, kl_const("seg.present"), 1)
+    poke_u8(s, kl_const("seg.dpl"), 0)
+    poke_u8(s, kl_const("seg.db"), 1)
+    poke_u8(s, kl_const("seg.s"), 1)
+    poke_u8(s, kl_const("seg.l"), 0)
+    poke_u8(s, kl_const("seg.g"), 1)
+    poke_u8(s, kl_const("seg.unusable"), 0)
+}
+
+func entry_state(fd) (err) {
+    err = ""
+    sregs := alloc(kh_const("sregs.size"))
+    r := kh_ioctl(fd, kh_const("GET_SREGS"), sregs)
+    if r >= 0 {
+        flat_segment(sregs, "sregs.cs", 0x10, 11)
+        flat_segment(sregs, "sregs.ds", 0x18, 3)
+        flat_segment(sregs, "sregs.es", 0x18, 3)
+        flat_segment(sregs, "sregs.fs", 0x18, 3)
+        flat_segment(sregs, "sregs.gs", 0x18, 3)
+        flat_segment(sregs, "sregs.ss", 0x18, 3)
+        poke_u64(sregs, kx_const("sregs.gdt.base"), gdt_at())
+        poke_u16(sregs, kx_const("sregs.gdt.limit"), 31)
+        cr0 := peek_u64(sregs, kl_const("sregs.cr0"))
+        poke_u64(sregs, kl_const("sregs.cr0"), (cr0 | 1) & 0x7fffffff)
+        r = kh_ioctl(fd, kh_const("SET_SREGS"), sregs)
+    }
+    free(sregs)
+    if r < 0 { err = fail("set segment registers", r)  return }
+    // rbp, rdi and rbx stay zero, as the protocol requires
+    regs := alloc(kh_const("regs.size"))
+    poke_u64(regs, kx_const("regs.rsi"), zero_page())
+    poke_u64(regs, kh_const("regs.rip"), kernel_at())
+    poke_u64(regs, kh_const("regs.rflags"), 2)
+    r = kh_ioctl(fd, kh_const("SET_REGS"), regs)
+    free(regs)
+    if r < 0 { err = fail("set registers", r) }
+}
+
+func set_cpuid(v) (err) {
+    err = ""
+    max := 256
+    size := kl_const("cpuid.head") + max * kl_const("cpuid.entry")
+    c := alloc(size)
+    poke_u32(c, kl_const("cpuid.nent"), max)
+    r := kh_ioctl(v.kvm, kl_const("GET_SUPPORTED_CPUID"), c)
+    if r >= 0 {
+        n := peek_u32(c, kl_const("cpuid.nent"))
+        i := 0
+        for i < n && i < max {
+            e := c + kl_const("cpuid.head") + i * kl_const("cpuid.entry")
+            leaf := peek_u32(e, ks_const("cpuid.function"))
+            if leaf == 1 { poke_u32(e, ks_const("cpuid.ebx"), peek_u32(e, ks_const("cpuid.ebx")) & 0x00ffffff) }
+            if leaf == 0xb { poke_u32(e, ks_const("cpuid.edx"), 0) }
+            i = i + 1
+        }
+        r = kh_ioctl(v.fd, kl_const("SET_CPUID2"), c)
+    }
+    free(c)
+    if r < 0 { err = fail("set CPU features", r) }
+}
+
+func create(cfg, k, initrd_at) (v, err) {
+    v = VM{kvm: -1, vm: -1, fd: -1, mem: 0, mem_size: cfg.ram, run: 0, run_size: 0, disk_fd: -1, disk_size: 0, disk_irq_fd: -1, net_irq_fd: -1}
+    err = ""
+    r := kh_open(cfg.device)
+    if r < 0 { err = fail("open " + cfg.device, r)  return }
+    v.kvm = r
+    r = kh_ioctl(v.kvm, kh_const("GET_API_VERSION"), 0)
+    if r != 12 { err = "unsupported KVM API: " + str(r)  return }
+    if kh_ioctl(v.kvm, kh_const("CHECK_EXTENSION"), kh_const("CAP_IMMEDIATE_EXIT")) <= 0 { err = "KVM lacks immediate_exit"  return }
+    r = kh_ioctl(v.kvm, kh_const("CREATE_VM"), 0)
+    if r < 0 { err = fail("create VM", r)  return }
+    v.vm = r
+    if cfg.disk != "" {
+        // a second descriptor for the disk's interrupt line: in a system call
+        // trace it tells the disk's interrupts apart from the serial port's
+        r = kd_dup(v.vm)
+        if r < 0 { err = fail("duplicate VM descriptor", r)  return }
+        v.disk_irq_fd = r
+    }
+    if cfg.net == 1 {
+        r = kd_dup(v.vm)
+        if r < 0 { err = fail("duplicate VM descriptor", r)  return }
+        v.net_irq_fd = r
+    }
+    r = kh_ioctl(v.vm, kh_const("SET_TSS_ADDR"), 0xfffbd000)
+    if r < 0 { err = fail("set TSS address", r)  return }
+    ident := alloc(8)
+    poke_u64(ident, 0, 0xfffbc000)
+    r = kh_ioctl(v.vm, kl_const("SET_IDENTITY_MAP_ADDR"), ident)
+    free(ident)
+    if r < 0 { err = fail("set identity map address", r)  return }
+    r = kh_ioctl(v.vm, kl_const("CREATE_IRQCHIP"), 0)
+    if r < 0 { err = fail("create interrupt chip", r)  return }
+    pit := alloc(kl_const("pit.size"))
+    poke_u32(pit, kl_const("pit.flags"), kl_const("PIT_SPEAKER_DUMMY"))
+    r = kh_ioctl(v.vm, kl_const("CREATE_PIT2"), pit)
+    free(pit)
+    if r < 0 { err = fail("create timer", r)  return }
+
+    v.mem = kh_mmap(-1, cfg.ram)
+    if v.mem == 0 { err = "cannot allocate guest memory"  return }
+    write_boot(cfg, k, initrd_at, v.mem)
+    if cfg.initrd_size > 0 {
+        got := read_file_raw(cfg.initrd, v.mem + initrd_at, cfg.initrd_size)
+        if got != cfg.initrd_size { err = "initramfs read " + str(got) + " of " + str(cfg.initrd_size) + " bytes"  return }
+    }
+    region := alloc(kh_const("region.size"))
+    poke_u32(region, kh_const("region.slot"), 0)
+    poke_u64(region, kh_const("region.guest_phys_addr"), 0)
+    poke_u64(region, kh_const("region.memory_size"), cfg.ram)
+    poke_u64(region, kh_const("region.userspace_addr"), v.mem)
+    r = kh_ioctl(v.vm, kh_const("SET_USER_MEMORY_REGION"), region)
+    free(region)
+    if r < 0 { err = fail("set guest memory", r)  return }
+    r = kh_ioctl(v.vm, kh_const("CREATE_VCPU"), 0)
+    if r < 0 { err = fail("create vCPU", r)  return }
+    v.fd = r
+    r = kh_ioctl(v.kvm, kh_const("GET_VCPU_MMAP_SIZE"), 0)
+    if r < 0 { err = fail("vCPU map size", r)  return }
+    v.run_size = r
+    v.run = kh_mmap(v.fd, v.run_size)
+    if v.run == 0 { err = "cannot map vCPU state"  return }
+    err = set_cpuid(v)
+    if err != "" { return }
+    err = entry_state(v.fd)
+}
+
+// Events are one integer: kind, a code, then 40 bits of payload.
+func event(kind, code, payload) (e) { e = (kind << 56) | (code << 40) | (payload & 0xffffffffff) }
+func ev_out() (n) { n = 1 }
+func ev_in() (n) { n = 2 }
+func ev_end() (n) { n = 3 }
+func ev_gone() (n) { n = 4 }
+func ev_tick() (n) { n = 5 }
+func ev_input() (n) { n = 6 }
+func ev_mmio_write() (n) { n = 7 }
+func ev_mmio_read() (n) { n = 8 }
+func end_shutdown() (n) { n = 2 }
+func end_bad_memory() (n) { n = 3 }
+func end_run_error() (n) { n = 5 }
+func end_unknown() (n) { n = 6 }
+
+func ticker(events) {
+    for {
+        sleep(10)
+        events <- event(ev_tick(), 0, 0)
+    }
+}
+
+func stdin_reader(events) {
+    for {
+        chunk := read_bytes(0)
+        if len(chunk) == 0 { return }
+        i := 0
+        for i < len(chunk) {
+            events <- event(ev_input(), 0, byte_at(chunk, i))
+            i = i + 1
+        }
+    }
+}
+
+// The vCPU thread only decodes exits. A read waits for the owner's reply.
+// which device an access belongs to: 1 disk, 2 network, 0 none (the run ends)
+func device_at(addr, size, has_disk, has_net) (dev) {
+    dev = 0
+    if size < 1 || size > 8 { return }
+    if has_disk == 1 && addr >= disk_base() && addr + size <= disk_base() + disk_window() { dev = 1 }
+    if has_net == 1 && addr >= net_base() && addr + size <= net_base() + disk_window() { dev = 2 }
+}
+
+func window_of(dev) (base) {
+    base = disk_base()
+    if dev == 2 { base = net_base() }
+}
+
+func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
+    kt_enter(0, run)
+    go_on := true
+    for go_on && kt_stopping(0) == 0 {
+        r := kh_ioctl(fd, kh_const("RUN"), 0)
+        if kt_stopping(0) == 1 {
+            go_on = false
+        } else if r == -kh_const("EINTR") || r == -ks_const("EAGAIN") {
+            continue
+        } else if r < 0 {
+            events <- event(ev_end(), end_run_error(), -r)
+            go_on = false
+        } else {
+            reason := peek_u32(run, kh_const("run.exit_reason"))
+            if reason == kh_const("EXIT_IO") {
+                dir := peek_u8(run, kh_const("run.io.direction"))
+                size := peek_u8(run, kh_const("run.io.size"))
+                port := peek_u16(run, kh_const("run.io.port"))
+                count := peek_u32(run, kh_const("run.io.count"))
+                off := peek_u64(run, kh_const("run.io.data_offset"))
+                if off < 0 || size < 1 || off + count * size > run_size {
+                    events <- event(ev_end(), end_run_error(), 0)
+                    go_on = false
+                } else {
+                    i := 0
+                    for i < count {
+                        at := off + i * size
+                        what := (size << 24) | (port << 8)
+                        if dir == kh_const("IO_OUT") {
+                            events <- event(ev_out(), 0, what | peek_u8(run, at))
+                        } else {
+                            events <- event(ev_in(), 0, what)
+                            value := <-replies
+                            if size == 1 { poke_u8(run, at, value) }
+                            else if size == 2 { poke_u16(run, at, value) }
+                            else { poke_u32(run, at, value) }
+                        }
+                        i = i + 1
+                    }
+                }
+            } else if reason == kh_const("EXIT_MMIO") && device_at(peek_u64(run, kv_const("mmio.phys_addr")), peek_u32(run, kv_const("mmio.len")), has_disk, has_net) != 0 {
+                // The vCPU waits on reads AND writes: while the device works on
+                // guest memory the guest is not running.
+                addr := peek_u64(run, kv_const("mmio.phys_addr"))
+                size := peek_u32(run, kv_const("mmio.len"))
+                dev := device_at(addr, size, has_disk, has_net)
+                off := addr - window_of(dev)
+                // the event's code carries the width and the device
+                tag := size | (dev << 4)
+                data := run + kv_const("mmio.data")
+                if peek_u8(run, kv_const("mmio.is_write")) == 1 {
+                    value := 0
+                    if size == 1 { value = peek_u8(data, 0) }
+                    else if size == 2 { value = peek_u16(data, 0) }
+                    else { value = peek_u32(data, 0) }
+                    events <- event(ev_mmio_write(), tag, off)
+                    events <- event(ev_mmio_write(), 0, value)
+                    _ := <-replies
+                } else {
+                    events <- event(ev_mmio_read(), tag, off)
+                    value := <-replies
+                    i := 0
+                    for i < size {
+                        v := 0
+                        if i < 4 { v = (value >> (8 * i)) & 255 }
+                        poke_u8(data, i, v)
+                        i = i + 1
+                    }
+                }
+            } else {
+                code := end_unknown()
+                payload := reason
+                if reason == kh_const("EXIT_SHUTDOWN") { code = end_shutdown() }
+                if reason == kh_const("EXIT_MMIO") {
+                    code = end_bad_memory()
+                    payload = peek_u64(run, kh_const("run.mmio.phys_addr"))
+                }
+                if reason == kh_const("EXIT_FAIL_ENTRY") || reason == kh_const("EXIT_INTERNAL_ERROR") { code = end_run_error() }
+                events <- event(ev_end(), code, payload)
+                go_on = false
+            }
+        }
+    }
+    kt_leave(0)
+    events <- event(ev_gone(), 0, 0)
+}
+
+func flush_out(r0, buf) (r) {
+    r = r0
+    if r.buf_len > 0 {
+        _ := write_bytes(1, ptr_bytes(buf, r.buf_len))
+        r.buf_len = 0
+    }
+}
+
+func is_panic(line) (yes) {
+    yes = contains(line, "Kernel panic - not syncing") || contains(line, "BUG: ") || contains(line, "Oops: ")
+}
+
+// console_byte passes one byte to the host and judges completed lines: the next
+// expected marker (whole line) and signs of a crash.
+func console_byte(cfg, r0, buf, line, value) (r) {
+    r = r0
+    if r.sent >= cfg.max_output {
+        r.status = "output_limit"
+        r.detail = "more than " + str(cfg.max_output) + " bytes of output"
+        return
+    }
+    r.sent = r.sent + 1
+    poke_u8(buf, r.buf_len, value)
+    r.buf_len = r.buf_len + 1
+    if value == 10 {
+        text := replace(bytes_str(ptr_bytes(line, r.line_len)), "\r", "")
+        if is_panic(text) {
+            r.status = "guest_panic"
+            r.detail = text
+        } else if r.matched < len(cfg.expect) && text == cfg.expect[r.matched] {
+            r.matched = r.matched + 1
+        }
+        r.line_len = 0
+        r = flush_out(r, buf)
+    } else if r.line_len < line_max() {
+        poke_u8(line, r.line_len, value)
+        r.line_len = r.line_len + 1
+    }
+    if r.buf_len >= line_max() { r = flush_out(r, buf) }
+}
+
+// update_irq drives IRQ 4 to what the port wants. The line is edge triggered,
+// so `pulse` drops it first to make a new edge for a cause that is still there.
+func update_irq(v, r0, pulse) (r) {
+    r = r0
+    want := uart_level(r.uart)
+    if pulse && r.uart.level == 1 { r = set_irq(v, r, 0) }
+    if want != r.uart.level { r = set_irq(v, r, want) }
+}
+
+func set_irq(v, r0, level) (r) {
+    r = r0
+    q := alloc(kx_const("irq.size"))
+    poke_u32(q, kx_const("irq.irq"), 4)
+    poke_u32(q, kx_const("irq.level"), level)
+    rc := kh_ioctl(v.vm, kx_const("IRQ_LINE"), q)
+    free(q)
+    if rc < 0 && r.status == "" {
+        r.status = "run_error"
+        r.detail = fail("set interrupt line", rc)
+    }
+    r.uart.level = level
+    if level == 1 { r.uart.raises = r.uart.raises + 1 }
+}
+
+// the disk's interrupt is asserted while its status register is not zero
+func disk_line(v, r0) (r) {
+    r = r0
+    want := 0
+    if r.disk.int_status != 0 { want = 1 }
+    if want != r.disk.level {
+        q := alloc(kx_const("irq.size"))
+        poke_u32(q, kx_const("irq.irq"), disk_irq())
+        poke_u32(q, kx_const("irq.level"), want)
+        rc := kh_ioctl(v.disk_irq_fd, kx_const("IRQ_LINE"), q)
+        free(q)
+        if rc < 0 && r.status == "" {
+            r.status = "run_error"
+            r.detail = fail("set disk interrupt line", rc)
+        }
+        r.disk.level = want
+        if want == 1 { r.disk.irqs = r.disk.irqs + 1 }
+    }
+}
+
+func net_line(v, r0) (r) {
+    r = r0
+    want := 0
+    if r.net.int_status != 0 { want = 1 }
+    if want != r.net.level {
+        q := alloc(kx_const("irq.size"))
+        poke_u32(q, kx_const("irq.irq"), net_irq())
+        poke_u32(q, kx_const("irq.level"), want)
+        rc := kh_ioctl(v.net_irq_fd, kx_const("IRQ_LINE"), q)
+        free(q)
+        if rc < 0 && r.status == "" {
+            r.status = "run_error"
+            r.detail = fail("set network interrupt line", rc)
+        }
+        r.net.level = want
+        if want == 1 { r.net.irqs = r.net.irqs + 1 }
+    }
+}
+
+func count_port(seen, port, is_write) {
+    key := port * 2
+    if is_write { key = key + 1 }
+    if has(seen, key) { seen[key] = seen[key] + 1 }
+    else { seen[key] = 1 }
+}
+
+func hex4(n) (s) {
+    d := "0123456789abcdef"
+    s = charat(d, (n >> 12) & 15) + charat(d, (n >> 8) & 15) + charat(d, (n >> 4) & 15) + charat(d, n & 15)
+}
+
+// "0070:r3w4 0080:r0w12": every port with no device behind it
+func port_list(seen) (s) {
+    parts := []string{}
+    port := 0
+    for port < 65536 {
+        reads := 0
+        writes := 0
+        if has(seen, port * 2) { reads = seen[port * 2] }
+        if has(seen, port * 2 + 1) { writes = seen[port * 2 + 1] }
+        if reads + writes > 0 { parts = append(parts, hex4(port) + ":r" + str(reads) + "w" + str(writes)) }
+        port = port + 1
+    }
+    s = join(parts, " ")
+}
+
+// execute runs one guest. It returns when the vCPU thread has left the VM, or
+// reports stuck_vcpu, in which case nothing may be freed.
+func execute(cfg, v, uart, events, replies, seen) (r) {
+    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap)}
+    r.net = capture_start(r.net)
+    has_net := cfg.net
+    has_disk := 0
+    if cfg.disk != "" { has_disk = 1 }
+    // a disk register write arrives as two events: where, then the value
+    mmio_pending := false
+    mmio_off := 0
+    mmio_size := 0
+    buf := alloc(line_max() + 1)
+    line := alloc(line_max() + 1)
+    go vcpu_thread(v.fd, v.run, v.run_size, has_disk, has_net, events, replies)
+    deadline := now_ms() + cfg.timeout_ms
+    gone := false
+    stop_at := 0
+    for gone == false {
+        e := <-events
+        kind := e >> 56
+        payload := e & 0xffffffffff
+        if kind == ev_gone() {
+            gone = true
+        } else if kind == ev_input() {
+            r.uart = uart_receive(r.uart, payload)
+            if r.status == "" { r = update_irq(v, r, false) }
+        } else if kind == ev_tick() {
+            r = flush_out(r, buf)
+        } else if kind == ev_out() {
+            size := payload >> 24
+            port := (payload >> 8) & 0xffff
+            value := payload & 255
+            if r.status != "" {
+                continue
+            }
+            if port >= 0x3f8 && port <= 0x3ff && size == 1 {
+                u, sent := uart_write(r.uart, port - 0x3f8, value)
+                r.uart = u
+                if sent >= 0 { r = console_byte(cfg, r, buf, line, sent) }
+                // a send empties the register again: that needs a fresh edge
+                if r.status == "" { r = update_irq(v, r, port == 0x3f8) }
+            } else if port == 0x64 && size == 1 {
+                // the keyboard controller is a stub; 0xFE is the reset request
+                if value == 0xfe {
+                    r.status = "reboot"
+                } else { r.kbd = r.kbd + 1 }
+            } else {
+                count_port(seen, port, true)
+            }
+        } else if kind == ev_in() {
+            size := payload >> 24
+            port := (payload >> 8) & 0xffff
+            value := 0xffffffff
+            if r.status == "" {
+                if port >= 0x3f8 && port <= 0x3ff && size == 1 {
+                    u, got := uart_read(r.uart, port - 0x3f8)
+                    r.uart = u
+                    value = got
+                    r = update_irq(v, r, port == 0x3f8)
+                } else if port == 0x64 && size == 1 {
+                    value = 0
+                } else {
+                    count_port(seen, port, false)
+                }
+            }
+            // always answer, even while stopping: the vCPU thread is waiting
+            replies <- value
+        } else if kind == ev_mmio_write() {
+            if mmio_pending == false {
+                mmio_pending = true
+                mmio_off = payload
+                mmio_size = (e >> 40) & 255
+            } else {
+                mmio_pending = false
+                if r.status == "" && (mmio_size >> 4) == 2 {
+                    r.net = net_reg_write(r.net, mmio_off, mmio_size & 15, payload)
+                    if r.net.broken != "" {
+                        r.status = "bad_device_use"
+                        r.detail = "network: " + r.net.broken
+                    } else { r = net_line(v, r) }
+                } else if r.status == "" {
+                    r.disk = reg_write(r.disk, mmio_off, mmio_size & 15, payload)
+                    if r.disk.broken != "" {
+                        r.status = "bad_device_use"
+                        r.detail = r.disk.broken
+                    } else { r = disk_line(v, r) }
+                }
+                replies <- 0
+            }
+        } else if kind == ev_mmio_read() {
+            value := 0
+            code := (e >> 40) & 255
+            if r.status == "" && (code >> 4) == 2 {
+                nu, got_word := net_reg_read(r.net, payload, code & 15)
+                r.net = nu
+                value = got_word
+            } else if r.status == "" {
+                du, word := reg_read(r.disk, payload, code & 15)
+                r.disk = du
+                value = word
+            }
+            replies <- value
+        } else if kind == ev_end() && r.status == "" {
+            code := (e >> 40) & 255
+            if code == end_shutdown() { r.status = "shutdown"  r.detail = "guest shut down (for example a triple fault)" }
+            else if code == end_bad_memory() { r.status = "bad_memory"  r.detail = "access outside guest memory at " + str(payload) }
+            else if code == end_run_error() { r.status = "run_error"  r.detail = "KVM could not run the guest (" + str(payload) + ")" }
+            else { r.status = "unknown_exit"  r.detail = "unhandled exit " + str(payload) }
+        }
+        if r.status == "" && now_ms() >= deadline {
+            r.status = "timeout"
+            r.detail = "deadline of " + str(cfg.timeout_ms) + " ms passed"
+        }
+        if r.status != "" && stop_at == 0 {
+            kt_kick(0)
+            stop_at = now_ms()
+        }
+        if stop_at != 0 && gone == false && now_ms() - stop_at > 2000 {
+            r.status = "stuck_vcpu"
+            r.detail = "the vCPU thread did not stop"
+            r = flush_out(r, buf)
+            return
+        }
+    }
+    r = flush_out(r, buf)
+    free(buf)
+    free(line)
+}
+
+// A reboot request says nothing by itself: a panicking kernel reboots too.
+func verdict(cfg, r) (status, detail) {
+    status = r.status
+    detail = r.detail
+    if status == "reboot" {
+        if len(cfg.expect) == 0 {
+            status = "guest_error"
+            detail = "rebooted, and nothing was expected of it"
+        } else if r.matched < len(cfg.expect) {
+            status = "guest_error"
+            detail = "rebooted after " + str(r.matched) + " of " + str(len(cfg.expect)) + " expected lines; waiting for " + cfg.expect[r.matched]
+        } else if r.uart.dropped > 0 {
+            status = "guest_error"
+            detail = "input was dropped"
+        } else {
+            status = "ok"
+            detail = ""
+        }
+    }
+}
+
+func blank(status, detail) (res) {
+    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0}
+}
+
+func run_guest(cfg, ring, events, replies) (res) {
+    if cfg.ram < 0x2000000 || cfg.ram > 0xc0000000 { res = blank("usage", "--ram-mib must be 32 to 3072")  return }
+    k, bad := parse_bzimage(cfg.image, cfg.ram)
+    if bad != "" { res = blank("bad_image", bad)  return }
+    if len(cfg.cmdline) > k.cmdline_max || len(cfg.cmdline) > 2047 { res = blank("usage", "command line too long")  return }
+    initrd_at := 0
+    if cfg.initrd_size > 0 {
+        at, nofit := place_initrd(k, cfg.ram, cfg.initrd_size)
+        if nofit != "" { res = blank("bad_image", nofit)  return }
+        initrd_at = at
+    }
+    disk_fd := -1
+    disk_size := 0
+    if cfg.disk != "" {
+        fd, size, refused := open_disk(cfg.disk, cfg.disk_ro)
+        if refused != "" { res = blank("bad_disk", refused)  return }
+        disk_fd = fd
+        disk_size = size
+    }
+    v, err := create(cfg, k, initrd_at)
+    v.disk_fd = disk_fd
+    v.disk_size = disk_size
+    if err != "" {
+        destroy(v)
+        res = blank("setup_error", err)
+        return
+    }
+    rc := kt_reset()
+    if rc < 0 {
+        destroy(v)
+        res = blank("setup_error", fail("prepare vCPU stop signal", rc))
+        return
+    }
+    seen := make(map[int]int)
+    before := vm_size_kib()
+    r := execute(cfg, v, new_uart(ring), events, replies, seen)
+    // what serving this guest added to our address space (a flood must not)
+    growth := vm_size_kib() - before
+    drops := drop_list(r.net)
+    status, detail := verdict(cfg, r)
+    // a thread may still be using a stuck VM: free nothing, the process ends
+    if status != "stuck_vcpu" {
+        destroy(v)
+        free_net(r.net)
+    }
+    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads, disk_writes: r.disk.writes, disk_flushes: r.disk.flushes, disk_io_errors: r.disk.io_errors, disk_refused: r.disk.refused, disk_bad_access: r.disk.bad_access, disk_irqs: r.disk.irqs, net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth}
+}
