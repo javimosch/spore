@@ -1,0 +1,9 @@
+#!/bin/sh
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+exec </dev/ttyS0 >/dev/ttyS0 2>&1
+# no echo and no newline translation: the host compares bytes exactly
+stty -echo -onlcr
+echo READY
+PS1= exec sh

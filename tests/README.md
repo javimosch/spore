@@ -1,0 +1,122 @@
+# Tests
+
+The one entry point. There is **no run-everything command**: each line below is
+one step, run on its own under a hard 30 s limit (`timeout -s KILL 30 ...`).
+Stop at the first failure and read it. Run one step at a time.
+
+**Where:** a disposable Ubuntu 24.04 x86-64 environment with `/dev/kvm`, as
+root. Never on a machine you care about. Set `MACHIN` if `machin` is not on the
+path. `B` is the build directory, `W` a work directory outside the repo.
+
+**What they show:** behaviour of these checks on one host. No speed result and no
+security claim. The strict deadlines assume a reasonably idle host: with other
+heavy load, boots under `strace` have run past the supervisor's deadline.
+
+## Groups
+
+| group | also needs |
+|---|---|
+| small guests | C compiler, `as`, `ld`, `objcopy`, `nm`, `strace` |
+| Linux serial, disk, network | the above, static libc, `apt-get`, `cpio`, `e2fsprogs`, `unshare`, `ip`, `tcpdump`, `qemu-system-x86_64` |
+| Docker | the above, and **already installed**: `docker.io`, `containerd`, `runc`, `kmod`, `apparmor` |
+| planted bugs | small guests; the leak's `trace` and `canary` also need the network setup |
+
+### Build and small guests
+
+    ./build.sh B
+    tests/test.py B frames          # network card and protocols, 69 cases
+    tests/test.py B device          # 40 cases
+    tests/test.py B flood           # 1
+    tests/test.py B cycles          # 1
+    tests/serial/test.py B          # serial port, loader, verdict, 32
+    tests/serial/test.py B cycles   # 2
+    tests/disk/test.py B            # disk device and disk files, 74
+    tests/disk/test.py B cycles     # 1
+    machin check B/spore.mfl
+
+### Guest images (nothing is committed or installed)
+
+    tests/fetch.sh W/fetched              # pinned versions, SHA-256 checked
+    tests/linux/prepare.sh W W/fetched    # W/serial, W/disk, W/net; hashes in W/manifest.txt
+
+Below, `L=tests/linux`. QEMU's answers are references: make them first.
+
+### Linux, serial console (work directory `W/serial`)
+
+    $L/reference.py W/serial full 1      # then: full 2, short 1, short 2
+    $L/lx_test.py W/serial B full
+    $L/lx_test.py W/serial B batch 4     # five times: 20 boots
+    $L/lx_test.py W/serial B repeat
+    $L/lx_test.py W/serial B CASE        # each of the 10 failure cases:
+
+`no-initramfs init-exits init-hangs early-reboot deadline-in-output
+output-limit not-bzimage truncated-kernel kernel-does-not-fit
+initramfs-does-not-fit`
+
+### Linux, disk (`W/disk`)
+
+    $L/dref.py W/disk gate full                # twice
+    $L/dtest.py W/disk B persist full 1        # then: persist full 2
+    $L/dtest.py W/disk B cross ours-qemu       # and: cross qemu-ours
+    $L/dtest.py W/disk B raw                   # also: readonly, flush-order
+    $L/dtest.py W/disk B fault none            # control; then: fault fdatasync, fault pwrite64
+    $L/dtest.py W/disk B fault-workload fdatasync   # and: fault-workload pwrite64
+    $L/dtest.py W/disk B kill 0 2              # then 2 4, ... 18 20: 20 trials
+    $L/dtest.py W/disk B rounds 1              # 20 times: 20 two-boot rounds
+
+### Linux, network (`W/net`)
+
+    $L/nref.py W/net full 1              # then: full 2, short 1, short 2
+    $L/ntest.py W/net B full             # includes the capture check
+    $L/ntest.py W/net B nonet            # also: trace, canary, disk, repeat
+    $L/ntest.py W/net B rounds 3         # until 20 boots (six of 3, one of 2)
+
+Canaries listen only on this machine's loopback and own address.
+
+After each Linux area, `sort W/AREA/tools/ports.txt | uniq -c` lists the ports
+with no device that the boots touched. Expect one list.
+
+### Docker (`W/docker`)
+
+The guest disk is built from **copies of this machine's installed** Docker,
+tools and libraries; their versions and hashes go to `W/docker/manifest.txt`
+(not pinned). This machine's Docker is only read. Record its state before and
+after, and compare:
+
+    tests/docker/hoststate.sh > W/docker-before.txt
+    tests/docker/mkguest.sh W/docker W/fetched
+    D=tests/docker
+    $D/dkref.py W/docker boot1 A --fresh      # then: boot2 A; again with B
+    $D/dkref.py W/docker controls c --fresh   # protections removed: checks must differ
+    $D/dksup.py W/docker B boot1 A --fresh    # then: boot2 A; again with B
+    $D/dksup.py W/docker B controls c --fresh
+    $D/dksup.py W/docker B cross ours-qemu boot1    # then boot2
+    $D/dksup.py W/docker B cross qemu-ours boot1    # then boot2
+    $D/dksup.py W/docker B nonet
+    $D/dksup.py W/docker B rounds 1           # 10 times
+    $D/dksup.py W/docker B fail CASE
+    tests/docker/hoststate.sh > W/docker-after.txt && cmp W/docker-before.txt W/docker-after.txt
+
+Failure cases: `no-overlay-module docker-cannot-start too-little-memory
+enough-memory disk-full damaged-data deadline-with-container`, then `recover`
+(it needs the disk the deadline case left). `enough-memory` is the control for
+`too-little-memory`. After a step was cut off, run `tests/docker/idle.sh` first.
+
+### Planted bugs
+
+Each builds a copy of the repo with one bug; a named case must fail.
+
+    tests/mutants.py net 0 3      # then 3 6, 6 9, 9 12, 12 14, 14 16
+    tests/mutants.py disk 0 3     # then 3 6, 6 9, 9 12, 12 15, 15 17
+    tests/mutants.py serial 0 3   # then 3 6, 6 9, 9 12
+    tests/mutants.py leak W/net nm    # also: trace, canary
+
+16 network bugs, 17 disk, 12 serial, and one planted network leak that three
+checks must each see. The leak sends only to 127.0.0.1.
+
+## Limits
+
+SIGKILL tests a supervisor crash, **not power loss**. The Python network peer and
+the capture checker are separate code by the same author as the protocols; the
+guest's Linux stack and `tcpdump` are the outside checks. The Docker checks say
+nothing about safety with untrusted containers. One vCPU.

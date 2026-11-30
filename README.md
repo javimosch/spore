@@ -20,12 +20,11 @@ network card. **The network ends in the supervisor:** it answers ARP, ping and a
 UDP echo, and resets TCP. No DNS, no internet, no socket. Outbound internet
 access is being designed.
 
-Earlier experiments, in a separate research workspace that is not published,
-used this same program source to boot stock Ubuntu 6.8, keep ext4 data through a
-reboot and a killed supervisor, and run a local Docker container in the guest
-with no network. **Those full Linux checks have not been rerun from this repo**,
-and power loss was not tested. Multiple vCPUs and a bare-metal LLM boot were
-earlier experiments with other versions and are **not** features of this one.
+The tests in this repo boot a stock Ubuntu 6.8 kernel, keep ext4 data through a
+reboot and a killed supervisor, and run a local Docker container in the guest with
+no network. **Power loss was not tested.** Multiple vCPUs and a bare-metal LLM
+boot were earlier experiments with other versions and are **not** features of
+this one.
 
 ## Layout
 
@@ -33,7 +32,8 @@ earlier experiments with other versions and are **not** features of this one.
 |---|---|
 | `src/` | the supervisor in MFL |
 | `bridge.h`, `bridge/` | the C bridge, one include chain |
-| `tests/` | small-guest protocol, device, flood and repeated-boot tests; `netpeer.py` is a separate Python peer by the same author |
+| `tests/` | small-guest tests, planted bugs, guest image scripts; `netpeer.py` is a separate Python peer by the same author |
+| `tests/linux/`, `tests/docker/` | Linux serial, disk, network and Docker checks, with QEMU references |
 
 ## Build and test
 
@@ -42,15 +42,14 @@ Needs Linux x86-64, `machin`, a C compiler, `as`, `ld`, `objcopy`, `nm`, Python
 
     ./build.sh
     tests/test.py build frames    # 69 cases
-    tests/test.py build device    # 40 cases
-    tests/test.py build flood
-    tests/test.py build cycles
 
-On 2026-11-30 all four passed with machin 0.148.0 in a disposable container. At
-setup the generated program source was byte-identical to the experiment it came
-from (one usage comment changed afterwards).
+**All test groups, what each needs and how to run them:**
+[tests/README.md](tests/README.md). Run them in a disposable environment, one
+step at a time, each under a 30 s limit.
 
-## Not in this repo yet
-
-The planted-bug runs, the full Linux checks, the QEMU comparisons and the guest
-image scripts.
+On 2026-11-30 every step listed there passed with machin 0.148.0 in a disposable
+container on one host. Not on the first try for all of them: while another heavy
+job loaded the host, `flush-order`, the forced-`fdatasync` workload and the
+network `trace` ran past the supervisor's deadline during boot, and some batches
+ran past 30 s. The three checks passed unchanged on one rerun when the load was
+lower; the batches were made smaller.

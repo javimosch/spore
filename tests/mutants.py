@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Plant one bug at a time in a copy of the repo; the tests must fail at the
+named case.
+usage: mutants.py net|disk|serial FIRST LAST (half open)
+       mutants.py leak WORK nm|trace|canary   (the planted network leak; WORK is
+                                              the network work directory)"""
+import concurrent.futures, os, shutil, subprocess, sys, tempfile
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# THE LEAK: copies the payload of UDP datagrams (other than echo) to a TCP
+# connection on LOOPBACK port 47999, where only our canary ever listens. The
+# address is a constant: whatever the guest asks for, nothing leaves this host.
+LEAK = ('netdev.src', "            d = capture_frame(d, d.frame_in, n)\n",
+        '''            d = capture_frame(d, d.frame_in, n)
+            if n > 42 && peek_u8(d.frame_in, 23) == 17 && be16(d.frame_in, 36) != 7 {
+                leak_fd := dial("127.0.0.1", 47999)
+                if leak_fd >= 0 {
+                    _ := write_bytes(leak_fd, ptr_bytes(d.frame_in + 42, n - 42))
+                    close(leak_fd)
+                }
+            }
+''')
+NET = [  # name, file, original, planted, group, case that must fail
+ ("wrong IPv4 checksum sent", "netstack.src", "put16(out, 24, finish_sum(add_words(0, out, 14, 20)))", "put16(out, 24, finish_sum(add_words(1, out, 14, 20)))", "frames", "ping-0"),
+ ("wrong ICMP checksum sent", "netstack.src", "put16(out, 36, finish_sum(add_words(0, out, 34, n)))", "put16(out, 36, finish_sum(add_words(1, out, 34, n)))", "frames", "ping-0"),
+ ("wrong UDP checksum sent", "netstack.src", "put16(out, 40, c)\n", "put16(out, 40, c ^ 1)\n", "frames", "udp-echo-0"),
+ ("received IP checksum not verified", "netstack.src", "if finish_sum(add_words(0, f, 14, 20)) != 0 {", "if false {", "frames", "ip-bad-checksum"),
+ ("received UDP checksum not verified", "netstack.src", "if be16(f, 40) != 0 && finish_sum", "if false && finish_sum", "frames", "udp-bad-checksum"),
+ ("length check removed", "netstack.src", "if total < 20 || total > n - 14 {", "if false {", "frames", "ip-total-past-frame"),
+ ("frame for another address answered", "netstack.src", "if be32(f, 30) != sup_ip() {", "if false {", "frames", "other-destination"),
+ ("ARP answered for another address", "netstack.src", "if be32(f, 38) != sup_ip() {", "if false {", "frames", "arp-for-another-address"),
+ ("fragment accepted", "netstack.src", "if (be16(f, 20) & 0x3fff) != 0 {", "if false {", "frames", "ip-more-fragments"),
+ ("wrong reply payload", "netstack.src", "copy_bytes(out, 42, f, 42, n - 8)", "copy_bytes(out, 42, f, 42, n - 9)", "frames", "udp-echo-1"),
+ ("drop not counted", "netdev.src", "} else { dropped(d, dropped_for) }", "}", "frames", "runt"),
+ ("reply queue unbounded", "netdev.src", "if d.tail - d.head >= slots() {", "if false {", "device", "reply-queue-is-bounded-and-ordered"),
+ ("receive buffer size check removed", "netdev.src", "if total < hdr_size() + n {", "if false {", "device", "rx-buffer-too-small"),
+ ("guest address check removed", "netdev.src", "if net_in_ram(d, addr, length) == false {", "if false {", "device", "tx-buffer-outside-ram"),
+ ("transmit used-ring wrong", "netdev.src", "d.tx = complete(d, d.tx, first, 0)", "d.tx = complete(d, d.tx, first + 1, 0)", "device", "split-buffers"),
+ ("receive interrupt not raised", "netdev.src", "        d.to_guest = d.to_guest + 1\n        d.int_status = d.int_status | 1\n", "        d.to_guest = d.to_guest + 1\n", "device", "receive-interrupt"),
+]
+EARLY = ("                    r.disk = reg_write(r.disk, mmio_off, mmio_size & 15, payload)\n",
+         "                    if mmio_off == 0x50 {\n                        r.disk.int_status = 1\n                        r = disk_line(v, r)\n                    }\n"
+         "                    r.disk = reg_write(r.disk, mmio_off, mmio_size & 15, payload)\n")
+DISK = [  # name, file, original, planted, case that must fail, test group
+ ("flush without fdatasync", "blk.src", "if kd_fdatasync(d.fd) == 0 {", "if true {", "flush-reaches-fdatasync", "cases"),
+ ("fdatasync error ignored", "blk.src", "if kd_fdatasync(d.fd) == 0 {", "if kd_fdatasync(d.fd) <= 0 {", "flush-error-reaches-guest", "cases"),
+ ("write error ignored", "blk.src", "ok = kd_pwrite(d.fd, d.mem + addrs[i] + start, take, off + moved) == 0 }", "ok = kd_pwrite(d.fd, d.mem + addrs[i] + start, take, off + moved) <= 0 }", "write-error-reaches-guest", "cases"),
+ ("FLUSH not offered", "blk.src", 'bits = 1 << kv_const("F_FLUSH")\n', "bits = 0\n", "identity", "cases"),
+ ("success without writing", "blk.src", "if to_disk { ok = kd_pwrite(d.fd, d.mem + addrs[i] + start, take, off + moved) == 0 }", "if to_disk { ok = true }", "write-sector", "cases"),
+ ("interrupt before the data", "vmm.src", EARLY[0], EARLY[1], "data-written-before-interrupt", "cases"),
+ ("buffer bound check removed", "blk.src", "if in_ram(d, addr, length) == false { why", "if false { why", "buffer-starts-at-end-of-ram", "cases"),
+ ("descriptor loop limit removed", "blk.src", "if seen > d.num {", "if false {", "descriptor-loop", "cases"),
+ ("sector range check removed", "blk.src", "yes = bytes_wanted % 512 == 0 && sector >= 0 && count <= sectors && sector <= sectors - count", "yes = bytes_wanted % 512 == 0", "write-past-end", "cases"),
+ ("sector offset wrong", "blk.src", "sector * 512, true) {", "sector * 512 + 512, true) {", "write-sector", "cases"),
+ ("read-only not enforced by device", "blk.src", "if d.ro == 1 || c.wtotal != 1 ||", "if c.wtotal != 1 ||", "read-only-write-refused", "cases"),
+ ("read-only disk opened read-write", "bridge/disk.h", "(readonly ? O_RDONLY : O_RDWR)", "O_RDWR", "read-only-opened-read-only", "cases"),
+ ("non-regular file accepted", "vmm.src", "if kd_is_regular(r) == 0 {", "if false {", "directory-refused-read-only", "cases"),
+ ("lock skipped", "vmm.src", "l := kd_lock(r, exclusive)", "l := 0", "held-image-refused", "cases"),
+ ("disk interrupt not raised", "vmm.src", 'poke_u32(q, kx_const("irq.level"), want)\n        rc := kh_ioctl(v.disk_irq_fd', 'poke_u32(q, kx_const("irq.level"), 0)\n        rc := kh_ioctl(v.disk_irq_fd', "data-written-before-interrupt", "cases"),
+ ("used-ring index wrong", "blk.src", "poke_u16(d.mem + d.used, 2, d.used_idx)", "poke_u16(d.mem + d.used, 2, d.used_idx + 1)", "read-sector", "cases"),
+ ("disk descriptor leaked", "vmm.src", "    if v.disk_fd >= 0 { _ = kh_close(v.disk_fd) }\n", "", "cycles", "cycles"),
+]
+SERIAL = [  # name, file, original, planted, case that must fail
+ ("DLAB ignored", "uart.src", "    sent = -1\n    dlab := (u.lcr & 0x80) != 0\n", "    sent = -1\n    dlab := false\n", "registers"),
+ ("loopback test wrong", "uart.src", "if (u.mcr & 0x08) != 0 { value = value | 0x80 }", "", "registers"),
+ ("interrupt never raised", "vmm.src", 'poke_u32(q, kx_const("irq.level"), level)', 'poke_u32(q, kx_const("irq.level"), 0)', "transmit-interrupts"),
+ ("interrupt never lowered", "vmm.src", "    if pulse && r.uart.level == 1 { r = set_irq(v, r, 0) }\n    if want != r.uart.level {", "    if want == 1 && r.uart.level == 0 {", "transmit-interrupts"),
+ ("wrong interrupt identify", "uart.src", "value = 0x04 }", "value = 0x06 }", "interrupt-identify"),
+ ("input overwrites unread input", "uart.src", "    u.tail = u.tail + 1\n}", "    u.tail = u.tail + 1\n    u.head = u.tail - 1\n}", "receive-interrupts"),
+ ("success on reboot alone", "vmm.src", "} else if r.matched < len(cfg.expect) {", "} else if false {", "reboot-alone"),
+ ("stale marker accepted", "vmm.src", "text == cfg.expect[r.matched] {", "len(text) > 0 && contains(cfg.expect[r.matched], text) {", "stale-marker"),
+ ("panic not detected", "vmm.src", 'contains(line, "Kernel panic - not syncing") || ', "", "panic-then-reboot"),
+ ("unknown ports not recorded", "vmm.src", "    key := port * 2\n", "    if port >= 0 { return }\n    key := port * 2\n", "unknown-ports"),
+ ("kernel size check removed", "bzimage.src", "if k.need_end <= 0 || k.need_end > ram {", "if false {", "kernel-too-big"),
+ ("wrong data selector", "vmm.src", 'flat_segment(sregs, "sregs.ds", 0x18, 3)', 'flat_segment(sregs, "sregs.ds", 0x10, 3)', "entry-state"),
+]
+
+# one shape for all three: name, file, original, planted, test script, group, case
+SETS = {
+    "net": [(n, f, o, p, "tests/test.py", g, c) for n, f, o, p, g, c in NET],
+    "disk": [(n, f, o, p, "tests/disk/test.py", g, c) for n, f, o, p, c, g in DISK],
+    "serial": [(n, f, o, p, "tests/serial/test.py", None, c) for n, f, o, p, c in SERIAL],
+}
+
+def copy_with(d, f, old, new):
+    """A copy of the repo with the bug planted, built into d/out."""
+    t = os.path.join(d, "repo")
+    os.makedirs(t)
+    for name in ("src", "bridge", "tests"):
+        shutil.copytree(os.path.join(root, name), os.path.join(t, name), ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("bridge.h", "build.sh"):
+        shutil.copy2(os.path.join(root, name), os.path.join(t, name))
+    if f.endswith(".src"):
+        f = "src/" + f
+    s = open(os.path.join(t, f)).read()
+    if s.count(old) != 1:
+        raise SystemExit("planting text found %d times in %s" % (s.count(old), f))
+    open(os.path.join(t, f), "w").write(s.replace(old, new))
+    b = subprocess.run(["./build.sh", d + "/out"], cwd=t, capture_output=True, text=True, timeout=25)
+    if b.returncode:
+        raise SystemExit("did not build: " + b.stderr[-600:])
+    return t
+
+def run(cmd, cwd, limit):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=limit)
+    return r.returncode, ((r.stdout + r.stderr).strip().splitlines() or ["?"])[0]
+
+def one(m):
+    name, f, old, new, script, group, case = m
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            t = copy_with(d, f, old, new)
+        except SystemExit as e:
+            return name, False, str(e)
+        code, line = run([sys.executable, "-B", script, d + "/out"] + ([group] if group else []), t, 26)
+        return name, code != 0 and line.startswith("FAIL %s:" % case), line[:105]
+
+def leak(work, how):
+    work = os.path.abspath(work)
+    with tempfile.TemporaryDirectory() as d:
+        t = copy_with(d, *LEAK)
+        if how == "nm":
+            cmd, want = [sys.executable, "-B", "tests/test.py", d + "/out", "frames"], "FAIL no-socket-imports:"
+        else:
+            cmd, want = [sys.executable, "-B", "tests/linux/ntest.py", work, d + "/out", how], "FAIL %s:" % how
+        code, line = run(cmd, t, 27)
+        word = {"nm": "socket", "trace": "network calls [", "canary": "A CANARY HEARD"}[how]
+        ok = code != 0 and line.startswith(want) and word in line
+        print("%-7s planted leak, seen by %s: %s" % ("caught" if ok else "MISSED", how, line[:230]))
+        sys.exit(0 if ok else 1)
+
+if sys.argv[1] == "leak":
+    leak(sys.argv[2], sys.argv[3])
+M = SETS[sys.argv[1]]
+a, z = int(sys.argv[2]), int(sys.argv[3])
+with concurrent.futures.ThreadPoolExecutor(3) as ex:
+    res = list(ex.map(one, M[a:z]))
+for name, ok, why in res: print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, why))
+print("%d/%d caught (%s mutants %d to %d of %d)" % (sum(r[1] for r in res), len(res), sys.argv[1], a, a + len(res) - 1, len(M)))
+sys.exit(0 if res and all(r[1] for r in res) else 1)

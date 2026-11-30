@@ -1,0 +1,37 @@
+.include "common.s"
+main:
+    movl $stack_top, %esp
+    outb_ 0x3F9, 0x05                   # interrupt enable, to see it survive DLAB
+    outb_ 0x3FB, 0x80
+    outb_ 0x3F8, 0x34                   # divisor: must not be sent
+    outb_ 0x3F9, 0x12
+    expect_in 0x3F8, 0x34
+    expect_in 0x3F9, 0x12
+    outb_ 0x3FB, 0x03
+    expect_in 0x3F9, 0x05
+    expect_in 0x3FB, 0x03
+    outb_ 0x3F9, 0x00
+    outb_ 0x3FF, 0x5A
+    expect_in 0x3FF, 0x5A
+    outb_ 0x3FF, 0xA5
+    expect_in 0x3FF, 0xA5
+    expect_in 0x3FE, 0xB0               # modem lines: a host is there
+    outb_ 0x3FC, 0x1A                   # Linux's loopback detection
+    movw $0x3FE, %dx
+    inb %dx, %al
+    andb $0xF0, %al
+    cmpb $0x90, %al
+    jne fail
+    expect_in 0x3FD, 0x60
+    outb_ 0x3F8, 0x42                   # loops back, is not sent out
+    expect_in 0x3FD, 0x61
+    expect_in 0x3F8, 0x42
+    expect_in 0x3FD, 0x60
+    outb_ 0x3FC, 0x00
+    expect_in 0x3FA, 0x01               # no FIFO, nothing pending
+    outb_ 0x3FA, 0x01
+    expect_in 0x3FA, 0xC1
+    outb_ 0x3FA, 0x00
+    jmp pass
+.text
+handler: iret

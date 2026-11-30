@@ -18,16 +18,19 @@ def wrap(code):
     struct.pack_into("<I", h, 0x260, 0x100000)
     return bytes(h) + code
 
-out = sys.argv[1]
-here = os.path.dirname(os.path.abspath(__file__)) + "/guests"
-for s in sorted(glob.glob(here + "/*.s")):
-    n = os.path.basename(s)[:-2]
-    if n == "common":
-        continue
-    o = "%s/%s.o" % (out, n)
-    subprocess.run(["as", "--32", "-I", here, s, "-o", o], check=True)
-    # .bss is made part of the image so that it is there and zero
-    subprocess.run(["ld", "-m", "elf_i386", "-Ttext", "0x100000", "-e", "_start", o, "-o", o + ".elf"], check=True)
-    subprocess.run(["objcopy", "-O", "binary", "--set-section-flags", ".bss=alloc,load,contents", o + ".elf", out + "/" + n + ".bin"], check=True)
-    open(out + "/" + n + ".img", "wb").write(wrap(open(out + "/" + n + ".bin", "rb").read()))
-    os.remove(o); os.remove(o + ".elf"); os.remove(out + "/" + n + ".bin")
+tests = os.path.dirname(os.path.abspath(__file__))
+# (sources, output directory): the network card's guest, then the serial and disk ones
+for sub in ("", "serial", "disk"):
+    out, here = os.path.join(sys.argv[1], sub), os.path.join(tests, sub, "guests")
+    os.makedirs(out, exist_ok=True)
+    for s in sorted(glob.glob(here + "/*.s")):
+        n = os.path.basename(s)[:-2]
+        if n == "common":
+            continue
+        o = "%s/%s.o" % (out, n)
+        subprocess.run(["as", "--32", "-I", here, s, "-o", o], check=True)
+        # .bss is made part of the image so that it is there and zero
+        subprocess.run(["ld", "-m", "elf_i386", "-Ttext", "0x100000", "-e", "_start", o, "-o", o + ".elf"], check=True)
+        subprocess.run(["objcopy", "-O", "binary", "--set-section-flags", ".bss=alloc,load,contents", o + ".elf", out + "/" + n + ".bin"], check=True)
+        open(out + "/" + n + ".img", "wb").write(wrap(open(out + "/" + n + ".bin", "rb").read()))
+        os.remove(o); os.remove(o + ".elf"); os.remove(out + "/" + n + ".bin")

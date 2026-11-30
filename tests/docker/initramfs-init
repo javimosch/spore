@@ -1,0 +1,11 @@
+#!/bin/sh
+# Only job: mount the virtual disk and make it the real root (runc cannot start
+# containers on an initramfs).
+mount -t devtmpfs dev /dev
+mount -t proc proc /proc
+i=0
+while [ ! -b /dev/vda ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+mount -t ext4 /dev/vda /newroot || { echo ROOT-MOUNT-FAILED; reboot -f; }
+umount /proc
+mount --move /dev /newroot/dev
+exec switch_root /newroot /sbin/ginit
