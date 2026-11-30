@@ -8,21 +8,24 @@ calls. The pair to `cell`: **cell shares the host's kernel; spore brings its own
 
 **A low-level learning project, not a product. No security claim:** it is not a
 proven isolation boundary. The name is a working name; trademark, domain and
-package names are not checked. Private, local, no license chosen.
+package names are not checked. **No license has been chosen yet.**
+
+[Project page](https://javimosch.github.io/spore/) ·
+[cell](https://github.com/javimosch/cell)
 
 ## What it does today
 
 One vCPU Linux guest with a serial console (16550), a virtio disk and a virtio
 network card. **The network ends in the supervisor:** it answers ARP, ping and a
-UDP echo, and resets TCP. No DNS, no internet, no socket. Internet access is in
-design: `../machina/kvm-egress/README.md`.
+UDP echo, and resets TCP. No DNS, no internet, no socket. Outbound internet
+access is being designed.
 
-Proven in earlier spikes with this same program source, in
-[machina](../machina/README.md) (`kvm-net`, `kvm-docker`): booting stock Ubuntu
-6.8, ext4 data surviving reboot and a killed supervisor, and Docker running a
-local container in the guest. Those full Linux checks **have not been rerun from
-this repo**. Multiple vCPUs and the bare-metal LLM boot were earlier spikes with
-other versions and are **not** features of this one.
+Earlier experiments, in a separate research workspace that is not published,
+used this same program source to boot stock Ubuntu 6.8, keep ext4 data through a
+reboot and a killed supervisor, and run a local Docker container in the guest
+with no network. **Those full Linux checks have not been rerun from this repo**,
+and power loss was not tested. Multiple vCPUs and a bare-metal LLM boot were
+earlier experiments with other versions and are **not** features of this one.
 
 ## Layout
 
@@ -44,10 +47,10 @@ Needs Linux x86-64, `machin`, a C compiler, `as`, `ld`, `objcopy`, `nm`, Python
     tests/test.py build cycles
 
 On 2026-11-30 all four passed with machin 0.148.0 in a disposable container. At
-setup the generated program source was byte-identical to machina's kvm-net build
-(one usage comment changed afterwards).
+setup the generated program source was byte-identical to the experiment it came
+from (one usage comment changed afterwards).
 
-## Not moved yet
+## Not in this repo yet
 
-The planted-bug runs (`mutants.py`), the full Linux checks, the QEMU comparisons
-and the guest image scripts stay in machina; they depend on several spike folders.
+The planted-bug runs, the full Linux checks, the QEMU comparisons and the guest
+image scripts.
