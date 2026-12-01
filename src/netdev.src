@@ -3,7 +3,7 @@
 // frame (a flood must not grow memory): chains are walked into a fixed table
 // and replies wait in a fixed ring.
 type Queue struct { num int  ready int  desc int  avail int  used int  last int  used_idx int }
-type Net struct { mem int  ram int  status int  dev_sel int  drv_sel int  drv_low int  drv_high int  queue_sel int  rx Queue  tx Queue  int_status int  level int  broken string  ring int  head int  tail int  peak int  frame_in int  frame_out int  segs int  counts int  from_guest int  to_guest int  bad_access int  irqs int  capture string  capture_at int  capture_buf int  allow int  tcp int  turn int  loss int  lost int  iss int }
+type Net struct { mem int  ram int  status int  dev_sel int  drv_sel int  drv_low int  drv_high int  queue_sel int  rx Queue  tx Queue  int_status int  level int  broken string  ring int  head int  tail int  peak int  frame_in int  frame_out int  segs int  counts int  from_guest int  to_guest int  bad_access int  irqs int  capture string  capture_at int  capture_buf int  allow int  tcp int  turn int  loss int  lost int  iss int  dns int  names []string  dns_max int }
 
 func net_base() (n) { n = 0xd0001000 }
 func net_irq() (n) { n = 6 }
@@ -15,7 +15,7 @@ func empty_queue() (q) { q = Queue{num: 0, ready: 0, desc: 0, avail: 0, used: 0,
 
 // the buffers live as long as one guest; free_net releases them
 func new_net(mem, ram, capture) (d) {
-    d = Net{mem: mem, ram: ram, status: 0, dev_sel: 0, drv_sel: 0, drv_low: 0, drv_high: 0, queue_sel: 0, rx: empty_queue(), tx: empty_queue(), int_status: 0, level: 0, broken: "", ring: alloc(slots() * slot_size()), head: 0, tail: 0, peak: 0, frame_in: alloc(2048), frame_out: alloc(2048), segs: alloc(256 * 16), counts: alloc(d_count() * 8), from_guest: 0, to_guest: 0, bad_access: 0, irqs: 0, capture: capture, capture_at: 0, capture_buf: alloc(2048), allow: 0, tcp: 0, turn: 0, loss: 0, lost: 0, iss: -1}
+    d = Net{mem: mem, ram: ram, status: 0, dev_sel: 0, drv_sel: 0, drv_low: 0, drv_high: 0, queue_sel: 0, rx: empty_queue(), tx: empty_queue(), int_status: 0, level: 0, broken: "", ring: alloc(slots() * slot_size()), head: 0, tail: 0, peak: 0, frame_in: alloc(2048), frame_out: alloc(2048), segs: alloc(256 * 16), counts: alloc(d_count() * 8), from_guest: 0, to_guest: 0, bad_access: 0, irqs: 0, capture: capture, capture_at: 0, capture_buf: alloc(2048), allow: 0, tcp: 0, turn: 0, loss: 0, lost: 0, iss: -1, dns: 0, names: []string{}, dns_max: 0}
 }
 
 func free_net(d) {
@@ -26,6 +26,7 @@ func free_net(d) {
     free(d.counts)
     free(d.capture_buf)
     if d.tcp != 0 { tcp_table_free(d.tcp) }
+    if d.dns != 0 { free(d.dns) }
 }
 
 func dropped(d, why) { poke_u64(d.counts, why * 8, peek_u64(d.counts, why * 8) + 1) }
@@ -213,6 +214,7 @@ func transmit(d0) (d) {
                 d = capture_frame(d, d.frame_out, length)
                 d = enqueue(d, length)
             } else if dropped_for == d_connection() { d = tcp_segment(d, now_ms())
+            } else if dropped_for == d_dns() { d = dns_request(d)
             } else { dropped(d, dropped_for) }
         }
         d.tx = complete(d, d.tx, first, 0)
@@ -382,6 +384,118 @@ func loses(d, dir, f, n) (yes) {
             }
         }
         i = i + 1
+    }
+}
+
+// a reply from the supervisor's port 53, written into out; the frame's length
+func dns_frame(out, port, m) (length) {
+    n := 8 + len(m)
+    put16(out, 34, 53)
+    put16(out, 36, port)
+    put16(out, 38, n)
+    put16(out, 40, 0)
+    i := 0
+    for i < len(m) {
+        poke_u8(out, 42 + i, byte_at(m, i))
+        i = i + 1
+    }
+    c := finish_sum(add_words(pseudo(sup_ip(), guest_ip(), 17, n), out, 34, n))
+    if c == 0 { c = 0xffff }
+    put16(out, 40, c)
+    length = ip_header(out, 17, n)
+}
+
+// a checked datagram for port 53: answered here, or left in a slot for a query
+// of spore's own. Nothing is sent to the resolver from this function.
+func dns_request(d0) (d) {
+    d = d0
+    dm := d.dns
+    port := be16(d.frame_in, 34)
+    size := be16(d.frame_in, 38) - 8
+    length := 0
+    dns_count(dm, dc_asked())
+    arena {
+        q := ptr_bytes(d.frame_in + 42, size)
+        act, qend, name := dns_parse_query(q)
+        // -1: nothing to say now
+        rcode := -1
+        if act == dq_drop() { dns_count(dm, dc_dropped()) }
+        else if act == dq_refuse() || dns_listed(d.names, name) == false {
+            rcode = dr_refused()
+            dns_count(dm, dc_refused())
+        } else if act == dq_aaaa() {
+            // spore carries no IPv6: the name has no such addresses here
+            rcode = dv_ok()
+            dns_count(dm, dc_answered())
+        } else {
+            room := -1
+            i := 0
+            for i < dns_slots() {
+                if room < 0 && peek_u64(dns_slot(dm, i), 0) == ds_free() { room = i }
+                i = i + 1
+            }
+            if peek_u64(dm, dc_sent() * 8) >= d.dns_max {
+                rcode = dr_refused()
+                dns_count(dm, dc_refused())
+            } else if room < 0 {
+                rcode = dv_fail()
+                dns_count(dm, dc_failed())
+            } else {
+                p := dns_slot(dm, room)
+                poke_u64(p, 8, port)
+                poke_u64(p, 16, qend)
+                j := 0
+                for j < qend {
+                    poke_u8(p, 32 + j, byte_at(q, j))
+                    j = j + 1
+                }
+                poke_u64(p, 0, ds_new())
+                dns_count(dm, dc_sent())
+            }
+        }
+        if rcode >= 0 { length = dns_frame(d.frame_out, port, dns_reply(q, qend, rcode, []int{}, 0)) }
+    }
+    if length > 0 {
+        d = capture_frame(d, d.frame_out, length)
+        d = enqueue(d, length)
+    }
+}
+
+// a query's goroutine has finished: spore writes its own reply
+func dns_done(d0, x, slot) (d) {
+    d = d0
+    dm := d.dns
+    p := dns_slot(dm, slot)
+    if peek_u64(p, 0) != ds_waiting() { return }
+    port := peek_u64(p, 8)
+    qend := peek_u64(p, 16)
+    length := 0
+    from := x.outs[slot]
+    arena {
+        got := <-from
+        verdict := byte_at(got, 0)
+        ignored := byte_at(got, 4) | (byte_at(got, 5) << 8) | (byte_at(got, 6) << 16)
+        poke_u64(dm, dc_ignored() * 8, peek_u64(dm, dc_ignored() * 8) + ignored)
+        keep := []int{}
+        i := 0
+        for i < byte_at(got, 1) {
+            ip := byte_at(got, 8 + 4 * i) | (byte_at(got, 9 + 4 * i) << 8) | (byte_at(got, 10 + 4 * i) << 16) | (byte_at(got, 11 + 4 * i) << 24)
+            // a name that points inward: the address is not handed to the
+            // guest. Connecting is judged again, by address, in any case.
+            if pol_verdict(d.allow, ip, 443) != 0 && allow_ip(d.allow, ip) == false { dns_count(dm, dc_removed()) }
+            else { keep = append(keep, ip) }
+            i = i + 1
+        }
+        if verdict == dv_fail() { dns_count(dm, dc_failed()) }
+        else { dns_count(dm, dc_answered()) }
+        q := ptr_bytes(p + 32, qend)
+        length = dns_frame(d.frame_out, port, dns_reply(q, qend, verdict, keep, byte_at(got, 2)))
+    }
+    poke_u64(p, 0, ds_free())
+    if length > 0 && d.broken == "" && (d.status & kv_const("DRIVER_OK")) != 0 {
+        d = capture_frame(d, d.frame_out, length)
+        d = enqueue(d, length)
+        d = deliver(d)
     }
 }
 

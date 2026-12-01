@@ -1,5 +1,7 @@
 #!/bin/sh
-# jail.sh --netns PID [--allow IP:PORT]... [--port25] [--deny CIDR]... -- SPORE ARGS...
+# jail.sh --netns PID [--allow IP:PORT]... [--port25] [--deny CIDR]... [--dns IP]
+#         -- SPORE ARGS...
+# Only TCP leaves the namespace; --dns also lets UDP reach that address, port 53.
 # Installs tools/jail.nft in the network namespace of PID, then runs spore there
 # without CAP_NET_ADMIN, so it cannot change the rules. Run it as root from the
 # host's namespace: the addresses seen HERE are blocked too. It does not connect
@@ -11,7 +13,7 @@ octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 ip="($octet\\.){3}$octet"
 match() { printf '%s\n' "$1" | grep -qxE "$2" && [ "$(printf '%s\n' "$1" | wc -l)" = 1 ]; }
 
-pid='' allow='' deny='' port25=0
+pid='' allow='' deny='' dns='' port25=0
 while [ $# -gt 0 ]; do
     case $1 in
         --netns) pid=${2:-}; shift 2 ;;
@@ -20,6 +22,9 @@ while [ $# -gt 0 ]; do
         --deny) match "${2:-}" "$ip/(3[0-2]|[12]?[0-9])" || die "--deny takes A.B.C.D/N, not '${2:-}'"
                 deny="$deny $2"; shift 2 ;;
         --port25) port25=1; shift ;;
+        --dns) match "${2:-}" "$ip" || die "--dns takes an IPv4 address, not '${2:-}'"
+               [ -z "$dns" ] || die "only one --dns"
+               dns=$2; shift 2 ;;
         --) shift; break ;;
         *) die "unknown option $1" ;;
     esac
@@ -46,6 +51,7 @@ done
 for a in $deny; do echo "add element inet spore_jail hostaddr { $a }" >> "$rules"; done
 for a in $allow; do echo "add element inet spore_jail exceptions { ${a%:*} . ${a##*:} }" >> "$rules"; done
 if [ $port25 = 1 ]; then echo "add element inet spore_jail open_ports { 25 }" >> "$rules"; fi
+if [ -n "$dns" ]; then echo "add element inet spore_jail resolver { $dns . 53 }" >> "$rules"; fi
 nsenter -t "$pid" -n nft -f "$rules" || die "the rules could not be installed: spore is not started"
 rm -f "$rules"
 trap - EXIT

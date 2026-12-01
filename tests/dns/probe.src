@@ -1,0 +1,76 @@
+// asks dns.src itself. Lines of the input file:
+//   q HEX            a query from the guest
+//   r ID NAME HEX    a reply from the resolver to (ID, NAME)
+//   l NAME P1 P2...  is NAME listed by these patterns
+//   p TEXT           a --dns-name value
+func unhex(s) (m) {
+    buf := alloc(len(s) / 2 + 1)
+    i := 0
+    for i + 1 < len(s) {
+        v := 0
+        k := 0
+        for k < 2 {
+            d := index("0123456789abcdef", substr(s, i + k, i + k + 1))
+            v = v * 16 + d
+            k = k + 1
+        }
+        poke_u8(buf, i / 2, v)
+        i = i + 2
+    }
+    m = ptr_bytes(buf, len(s) / 2)
+    free(buf)
+}
+
+func hexed(m) (s) {
+    parts := []string{}
+    i := 0
+    for i < len(m) {
+        b := byte_at(m, i)
+        parts = append(parts, substr("0123456789abcdef", b >> 4, (b >> 4) + 1) + substr("0123456789abcdef", b & 15, (b & 15) + 1))
+        i = i + 1
+    }
+    s = join(parts, "")
+}
+
+func list(addrs) (s) {
+    parts := []string{}
+    for _, a := range addrs { parts = append(parts, str((a >> 24) & 255) + "." + str((a >> 16) & 255) + "." + str((a >> 8) & 255) + "." + str(a & 255)) }
+    s = join(parts, ",")
+}
+
+func main() {
+    for _, line := range split(read_file(args()[1]), "\n") {
+        f := split(line, " ")
+        arena {
+            if f[0] == "q" {
+                q := unhex(f[1])
+                act, qend, name := dns_parse_query(q)
+                out := str(act) + " " + str(qend) + " " + name
+                if act != dq_drop() {
+                    two := []int{}
+                    two = append(two, 0x5db8d70e)
+                    two = append(two, 0x08080808)
+                    out = out + " " + hexed(dns_reply(q, qend, 0, two, 42)) + " " + hexed(dns_reply(q, qend, 5, []int{}, 0))
+                }
+                if act == dq_a() { out = out + " " + hexed(dns_upstream(7, name)) }
+                println(out)
+            } else if f[0] == "r" {
+                verdict, addrs, ttl := dns_judge(unhex(f[3]), parse_int(f[1]), f[2])
+                println(str(verdict) + " " + str(ttl) + " " + list(addrs))
+            } else if f[0] == "l" {
+                patterns := []string{}
+                i := 2
+                for i < len(f) {
+                    patterns = append(patterns, f[i])
+                    i = i + 1
+                }
+                if dns_listed(patterns, f[1]) { println("yes") }
+                else { println("no") }
+            } else if f[0] == "p" {
+                text := ""
+                if len(f) > 1 { text = f[1] }
+                println("[" + dns_pattern(text) + "]")
+            }
+        }
+    }
+}

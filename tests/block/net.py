@@ -14,7 +14,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 tests = os.path.dirname(here)
 root = os.path.dirname(tests)
 
-if os.environ.get("SPORE_BLOCKNET") != "1":
+if __name__ == "__main__" and os.environ.get("SPORE_BLOCKNET") != "1":
     os.environ["SPORE_BLOCKNET"] = "1"
     os.execvp("unshare", ["unshare", "-n", sys.executable, "-B", os.path.abspath(__file__)] + sys.argv[1:])
 
@@ -42,6 +42,7 @@ def sh(*a, check=True):
     return r
 
 class Net:
+    capture_filter = "tcp"
     def __init__(self, d):
         self.d, self.procs, self.unheld = d, [], []
         try:
@@ -76,7 +77,7 @@ class Net:
         self.dumps = []
         for name, pid, dev in (("world", self.world, "w0"), ("jail-lo", self.jail, "lo")):
             path = d + "/" + name + ".pcap"
-            p = self.start(["nsenter", "-t", str(pid), "-n", "tcpdump", "-i", dev, "-U", "--immediate-mode", "-nn", "-w", path, "tcp"], stderr=subprocess.PIPE)
+            p = self.start(["nsenter", "-t", str(pid), "-n", "tcpdump", "-i", dev, "-U", "--immediate-mode", "-nn", "-w", path, self.capture_filter], stderr=subprocess.PIPE)
             line = p.stderr.readline()
             if b"listening" not in line:
                 sys.exit("FAIL setup: tcpdump: %r" % line)
@@ -395,4 +396,5 @@ def main():
         finally:
             net.stop()
 
-main()
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,297 @@
+// DNS messages (RFC 1035): bytes in, bytes out. No sockets and no guest memory,
+// so tests/dns asks these very functions.
+//
+// spore is not a pipe. It reads the guest's question, writes its OWN query,
+// reads the answer and writes its OWN reply: of the guest's bytes only a checked
+// name reaches the resolver, and of the resolver's only A addresses and a capped
+// TTL reach the guest.
+
+func dns_max_message() (n) { n = 512 }
+func dns_max_addresses() (n) { n = 8 }
+func dns_max_ttl() (n) { n = 60 }
+func dns_max_chain() (n) { n = 8 }
+
+// what to do with a query from the guest
+func dq_drop() (n) { n = 0 }
+func dq_a() (n) { n = 1 }
+func dq_aaaa() (n) { n = 2 }
+func dq_refuse() (n) { n = 3 }
+
+// what a reply from the resolver is; dv_ignore: not the reply to our query
+func dv_ignore() (n) { n = -1 }
+func dv_ok() (n) { n = 0 }
+func dv_fail() (n) { n = 2 }
+func dv_no_name() (n) { n = 3 }
+func dr_refused() (n) { n = 5 }
+
+func d16(m, o) (v) { v = (byte_at(m, o) << 8) | byte_at(m, o + 1) }
+func d32(m, o) (v) { v = (d16(m, o) << 16) | d16(m, o + 2) }
+
+// a letter (lower-cased), digit, '-' or '_' as text; "" for anything else
+func dns_char(c) (s) {
+    s = ""
+    b := c
+    if b >= 65 && b <= 90 { b = b + 32 }
+    at := -1
+    if b >= 97 && b <= 122 { at = b - 97 }
+    else if b >= 48 && b <= 57 { at = 26 + b - 48 }
+    else if b == 45 { at = 36 }
+    else if b == 95 { at = 37 }
+    if at >= 0 { s = substr("abcdefghijklmnopqrstuvwxyz0123456789-_", at, at + 1) }
+}
+
+// The name at off, lower-cased, and where the message goes on. Every compression
+// pointer must lead further back than the name's start and than the pointer
+// before it, so reading ends; the whole name is at most 255 octets.
+func dns_name(m, off) (name, next, ok) {
+    name = ""
+    next = 0
+    ok = false
+    pos := off
+    barrier := off
+    jumped := false
+    wire := 1
+    for {
+        if pos < 0 || pos >= len(m) { return }
+        b := byte_at(m, pos)
+        if b == 0 {
+            if jumped == false { next = pos + 1 }
+            ok = true
+            return
+        }
+        if (b & 0xc0) == 0xc0 {
+            if pos + 1 >= len(m) { return }
+            target := ((b & 0x3f) << 8) | byte_at(m, pos + 1)
+            if target >= barrier { return }
+            if jumped == false { next = pos + 2 }
+            jumped = true
+            barrier = target
+            pos = target
+        } else {
+            if (b & 0xc0) != 0 { return }
+            wire = wire + b + 1
+            if wire > 255 || pos + 1 + b > len(m) { return }
+            if name != "" { name = name + "." }
+            i := 0
+            for i < b {
+                c := dns_char(byte_at(m, pos + 1 + i))
+                if c == "" { return }
+                name = name + c
+                i = i + 1
+            }
+            pos = pos + 1 + b
+        }
+    }
+}
+
+// one plain question. qend is where it ends; anything after it (EDNS) is ignored
+func dns_parse_query(q) (act, qend, name) {
+    act = dq_drop()
+    qend = 0
+    name = ""
+    if len(q) < 17 || len(q) > dns_max_message() { return }
+    flags := d16(q, 2)
+    // a response, or not a standard query
+    if (flags & 0x8000) != 0 || (flags & 0x7800) != 0 || d16(q, 4) != 1 { return }
+    // no compression in a question: the name ends where its labels end
+    p := 12
+    for p < len(q) && byte_at(q, p) != 0 {
+        if (byte_at(q, p) & 0xc0) != 0 { return }
+        p = p + 1 + byte_at(q, p)
+    }
+    got, next, ok := dns_name(q, 12)
+    if ok == false || got == "" || next + 4 > len(q) { return }
+    name = got
+    qend = next + 4
+    qtype := d16(q, next)
+    if d16(q, next + 2) != 1 { act = dq_refuse() }
+    else if qtype == 1 { act = dq_a() }
+    else if qtype == 28 { act = dq_aaaa() }
+    else { act = dq_refuse() }
+}
+
+// "example.com" is that name only; "*.example.com" is the names under it
+func dns_listed(patterns, name) (yes) {
+    yes = false
+    for _, p := range patterns {
+        if has_prefix(p, "*.") {
+            tail := substr(p, 1, len(p))
+            if len(name) > len(tail) && has_suffix(name, tail) { yes = true }
+        } else if p == name { yes = true }
+    }
+}
+
+// a --dns-name value, lower-cased and checked; "" if it is not one
+func dns_pattern(s) (p) {
+    p = ""
+    body := s
+    head := ""
+    if has_prefix(s, "*.") {
+        head = "*."
+        body = substr(s, 2, len(s))
+    }
+    if body == "" || len(body) > 253 { return }
+    out := ""
+    for _, label := range split(body, ".") {
+        if len(label) < 1 || len(label) > 63 { return }
+        raw := bytes(label)
+        if len(raw) != len(label) { return }
+        if out != "" { out = out + "." }
+        i := 0
+        for i < len(raw) {
+            c := dns_char(byte_at(raw, i))
+            if c == "" { return }
+            out = out + c
+            i = i + 1
+        }
+    }
+    p = head + out
+}
+
+func dp16(buf, o, v) {
+    poke_u8(buf, o, (v >> 8) & 255)
+    poke_u8(buf, o + 1, v & 255)
+}
+
+// spore's own query: this id, this name, type A, recursion desired, nothing else
+func dns_upstream(id, name) (m) {
+    buf := alloc(600)
+    dp16(buf, 0, id)
+    dp16(buf, 2, 0x0100)
+    dp16(buf, 4, 1)
+    at := 12
+    for _, label := range split(name, ".") {
+        poke_u8(buf, at, len(label))
+        at = at + 1
+        raw := bytes(label)
+        i := 0
+        for i < len(raw) {
+            poke_u8(buf, at, byte_at(raw, i))
+            at = at + 1
+            i = i + 1
+        }
+    }
+    poke_u8(buf, at, 0)
+    dp16(buf, at + 1, 1)
+    dp16(buf, at + 3, 1)
+    m = ptr_bytes(buf, at + 5)
+    free(buf)
+}
+
+// spore's reply to the guest query q (its first qend bytes: header and question):
+// the question as asked, then A records that point back to it. At most
+// 12 + 259 + 8*16 = 399 bytes.
+func dns_reply(q, qend, rcode, addrs, ttl) (m) {
+    buf := alloc(600)
+    dp16(buf, 0, d16(q, 0))
+    poke_u8(buf, 2, 0x80 | (byte_at(q, 2) & 1))
+    poke_u8(buf, 3, 0x80 | rcode)
+    dp16(buf, 4, 1)
+    n := len(addrs)
+    if n > dns_max_addresses() { n = dns_max_addresses() }
+    dp16(buf, 6, n)
+    at := 12
+    for at < qend {
+        poke_u8(buf, at, byte_at(q, at))
+        at = at + 1
+    }
+    i := 0
+    for i < n {
+        dp16(buf, at, 0xc00c)
+        dp16(buf, at + 2, 1)
+        dp16(buf, at + 4, 1)
+        dp16(buf, at + 6, 0)
+        dp16(buf, at + 8, ttl)
+        dp16(buf, at + 10, 4)
+        dp16(buf, at + 12, addrs[i] >> 16)
+        dp16(buf, at + 14, addrs[i] & 0xffff)
+        at = at + 16
+        i = i + 1
+    }
+    m = ptr_bytes(buf, at)
+    free(buf)
+}
+
+// Is m the reply to the query (id, name, type A), and what does it say? The
+// caller has already checked where it came from.
+func dns_judge(m, id, name) (verdict, addrs, ttl) {
+    verdict = dv_ignore()
+    addrs = []int{}
+    ttl = 0
+    if len(m) < 12 || d16(m, 0) != id { return }
+    flags := d16(m, 2)
+    if (flags & 0x8000) == 0 || d16(m, 4) != 1 { return }
+    asked, after, ok := dns_name(m, 12)
+    if ok == false || asked != name || after + 4 > len(m) || d16(m, after) != 1 || d16(m, after + 2) != 1 { return }
+    // it is our reply: from here on, anything wrong is a failure
+    verdict = dv_fail()
+    if len(m) > dns_max_message() || (flags & 0x0200) != 0 || (flags & 0x7800) != 0 { return }
+    answers := d16(m, 6)
+    total := answers + d16(m, 8) + d16(m, 10)
+    owners := []string{}
+    kinds := []int{}
+    values := []int{}
+    ttls := []int{}
+    targets := []string{}
+    at := after + 4
+    i := 0
+    for i < total {
+        owner, p, good := dns_name(m, at)
+        if good == false || p + 10 > len(m) { return }
+        kind := d16(m, p)
+        class := d16(m, p + 2)
+        life := d32(m, p + 4)
+        if life >= 0x80000000 { life = 0 }
+        size := d16(m, p + 8)
+        data := p + 10
+        if data + size > len(m) { return }
+        value := -1
+        if class == 1 && kind == 1 {
+            if size != 4 { return }
+            value = d32(m, data)
+        } else if class == 1 && kind == 5 {
+            target, end, fine := dns_name(m, data)
+            if fine == false || end != data + size { return }
+            targets = append(targets, target)
+            value = len(targets) - 1
+        }
+        if i < answers && value >= 0 {
+            owners = append(owners, owner)
+            kinds = append(kinds, kind)
+            values = append(values, value)
+            ttls = append(ttls, life)
+        }
+        at = data + size
+        i = i + 1
+    }
+    code := flags & 15
+    if code == 3 { verdict = dv_no_name()  return }
+    if code != 0 { return }
+    current := name
+    hops := 0
+    least := dns_max_ttl()
+    for {
+        found := []int{}
+        alias := -1
+        j := 0
+        for j < len(owners) {
+            if owners[j] == current {
+                if kinds[j] == 1 && len(found) < dns_max_addresses() {
+                    found = append(found, values[j])
+                    if ttls[j] < least { least = ttls[j] }
+                } else if kinds[j] == 5 && alias < 0 { alias = j }
+            }
+            j = j + 1
+        }
+        if len(found) > 0 || alias < 0 {
+            verdict = dv_ok()
+            addrs = found
+            ttl = least
+            return
+        }
+        hops = hops + 1
+        if hops > dns_max_chain() { return }
+        if ttls[alias] < least { least = ttls[alias] }
+        current = targets[values[alias]]
+    }
+}

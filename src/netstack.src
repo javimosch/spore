@@ -35,6 +35,11 @@ func d_count() (n) { n = 28 }
 
 // not a drop: a checked TCP segment for an allowed address
 func d_connection() (n) { n = 100 }
+// not a drop either: a checked datagram for the supervisor's port 53, with --dns
+func d_dns() (n) { n = 101 }
+// one word after the policy: DNS is on
+func table_size() (n) { n = pol_size() + 8 }
+func dns_on(allow) (yes) { yes = allow != 0 && peek_u64(allow, pol_size()) == 1 }
 
 // the allow list in raw memory: a count, then (guest ip, port, target) entries
 func allow_ip(allow, ip) (yes) {
@@ -174,12 +179,18 @@ func unreachable(f, out) (length) {
     length = ip_header(out, 1, 36)
 }
 
-func udp(f, n, out) (length, why) {
-    length = 0
+func udp_checked(f, n) (why) {
     why = 0
     if n < 8 || be16(f, 38) != n { why = d_udp_bad_length()  return }
     // a zero checksum means "not computed", which IPv4 allows
-    if be16(f, 40) != 0 && finish_sum(add_words(pseudo(guest_ip(), sup_ip(), 17, n), f, 34, n)) != 0 { why = d_udp_bad_checksum()  return }
+    if be16(f, 40) != 0 && finish_sum(add_words(pseudo(guest_ip(), sup_ip(), 17, n), f, 34, n)) != 0 { why = d_udp_bad_checksum() }
+}
+
+func udp(f, n, out) (length, why) {
+    length = 0
+    why = 0
+    why = udp_checked(f, n)
+    if why != 0 { return }
     if be16(f, 36) != 7 { length = unreachable(f, out)  return }
     put16(out, 34, 7)
     put16(out, 36, be16(f, 34))
@@ -255,7 +266,10 @@ func ipv4(f, n, out, allow) (length, why) {
     proto := peek_u8(f, 23)
     data := total - 20
     if proto == 1 { length, why = icmp(f, data, out) }
-    else if proto == 17 { length, why = udp(f, data, out) }
+    else if proto == 17 && dns_on(allow) && data >= 8 && be16(f, 36) == 53 {
+        why = udp_checked(f, data)
+        if why == 0 { why = d_dns() }
+    } else if proto == 17 { length, why = udp(f, data, out) }
     else if proto == 6 { length, why = tcp(f, data, out) }
     else { why = d_other_protocol() }
 }

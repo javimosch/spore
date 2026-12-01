@@ -3,6 +3,8 @@
 named case.
 usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py tcp-linux WORK FIRST LAST
+       mutants.py dns WORK FIRST LAST
+       mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
        mutants.py leak WORK frames|trace|canary
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
@@ -133,6 +135,35 @@ BLOCK = [
     ("spore keeps CAP_NET_ADMIN", [("tools/jail.sh", "setpriv --bounding-set=-net_admin --inh-caps=-net_admin -- ", "")], "privilege", ["CAP_NET_ADMIN is there"]),
 ]
 
+# --dns. name, [(file, original, planted)...], what runs ("parser PART" or a case
+# of tests/dns/net.py), words its failure holds
+SENDS = "        if udp_sendto(fd, resolver, 53, query) == len(query) {\n"
+STRAY = ("resolve.src", SENDS, '        _ := udp_sendto(fd, "93.184.215.14", 5353, query)\n' + SENDS)
+CALL = "go dns_ask(i, x.address, name, kn_random32() & 0xffff, x.outs[i], events)"
+DNS = [
+    ("id not checked", [("dns.src", "if len(m) < 12 || d16(m, 0) != id { return }", "if len(m) < 12 { return }")], "parser table", ["FAIL table", "wrong id"]),
+    ("source not checked", [("resolve.src", "else if from != resolver || port != 53 {", "else if false {")], "hostile 1", ["FAIL hostile 1", "h-src"]),
+    ("question not checked", [("dns.src", "if ok == false || asked != name || after + 4 > len(m) || d16(m, after) != 1 || d16(m, after + 2) != 1 { return }", "if ok == false || after + 4 > len(m) { return }")], "parser table", ["FAIL table", "another question"]),
+    ("unlisted name forwarded", [("netdev.src", "else if act == dq_refuse() || dns_listed(d.names, name) == false {", "else if act == dq_refuse() {")], "linux-nothing", ["FAIL linux-nothing", "secret.evil.test"]),
+    ("wildcard matches a bare suffix", [("dns.src", "tail := substr(p, 1, len(p))", "tail := substr(p, 2, len(p))")], "parser table", ["FAIL table", "badexample.com"]),
+    ("guest bytes forwarded", [("resolve.src", "func dns_ask(slot, resolver, name, id, out, events) {", "func dns_ask(slot, resolver, name, id, raw, out, events) {"),
+        ("resolve.src", "query := dns_upstream(id, name)", "query := raw"),
+        ("resolve.src", "                " + CALL, """                id := kn_random32() & 0xffff
+                length := peek_u64(p, 16)
+                was := (peek_u8(p, 32) << 8) | peek_u8(p, 33)
+                dp16(p, 32, id)
+                raw := ptr_bytes(p + 32, length)
+                dp16(p, 32, was)
+                go dns_ask(i, x.address, name, id, raw, x.outs[i], events)""")], "own-bytes", ["FAIL own-bytes"]),
+    ("inward address not removed", [("netdev.src", "if pol_verdict(d.allow, ip, 443) != 0 && allow_ip", "if false && allow_ip")], "inward", ["FAIL inward"]),
+    ("ttl not capped", [("dns.src", "least := dns_max_ttl()", "least := 0x7fffffff")], "parser table", ["FAIL table", "ttl capped"]),
+    ("compression loop not limited", [("dns.src", "            if target >= barrier { return }\n", "")], "parser table", ["FAIL parser", "hang"]),
+    ("waiting limit removed", [("netdev.src", "            } else if room < 0 {", "            } else if room < -1 {"),
+        ("netdev.src", "                p := dns_slot(dm, room)\n", "                if room < 0 { room = 0 }\n                p := dns_slot(dm, room)\n")], "bounds", ["FAIL"]),
+    ("socket not closed", [("resolve.src", "        close(fd)\n", "")], "sequential", ["FAIL sequential"]),
+    ("jail's udp rule missing", [("tools/jail.nft", '        meta l4proto != tcp counter reject comment "not-tcp"\n', "")], "jailed-udp", ["FAIL jailed-udp"]),
+]
+
 # one shape for all three: name, file, original, planted, test script, group, case
 SETS = {
     "net": [(n, f, o, p, "tests/test.py", g, c) for n, f, o, p, g, c in NET],
@@ -199,6 +230,35 @@ def leak_unlisted(work, how):
         print("%-7s unlisted-connect leak, seen by %s: %s" % ("caught" if ok else "MISSED", how, " ".join(text.split())[:260]))
         sys.exit(0 if ok else 1)
 
+def dns_bugs(work, first, last):
+    done = []
+    for name, edits, cmd, words in DNS[first:last]:
+        with tempfile.TemporaryDirectory() as d:
+            t = copy_with(d, *edits[0], more=edits[1:])
+            if cmd.startswith("parser "):
+                argv = ["tests/dns/parser.py", cmd.split()[1]]
+            else:
+                argv = ["tests/dns/net.py", os.path.abspath(work), d + "/out"] + cmd.split()
+            r = subprocess.run([sys.executable, "-B"] + argv, cwd=t, capture_output=True, text=True, timeout=24)
+            text = " ".join((r.stdout + r.stderr).split())
+            ok = r.returncode != 0 and all(w in text for w in words)
+            done.append(ok)
+            print("%-7s %-34s %s" % ("caught" if ok else "MISSED", name, text[:170]))
+    print("%d/%d caught (dns mutants %d to %d of %d)" % (sum(done), len(done), first, first + len(done) - 1, len(DNS)))
+    sys.exit(0 if done and all(done) else 1)
+
+def dns_stray(work, layers):
+    """the outer block against a spore that also sends UDP elsewhere"""
+    with tempfile.TemporaryDirectory() as d:
+        t = copy_with(d, *STRAY)
+        r = subprocess.run([sys.executable, "-B", "tests/dns/net.py", os.path.abspath(work), d + "/out", "outer", layers], cwd=t, capture_output=True, text=True, timeout=24)
+        print((r.stdout + r.stderr).strip().splitlines()[-1][:300])
+        sys.exit(r.returncode)
+
+if sys.argv[1] == "dns":
+    dns_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+if sys.argv[1] == "dns-stray":
+    dns_stray(sys.argv[2], sys.argv[3])
 def block_bugs(work, first, last):
     done = []
     for name, edits, cmd, words in BLOCK[first:last]:

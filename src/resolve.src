@@ -1,0 +1,141 @@
+// DNS for the guest (--dns). The frame code leaves a checked query in one of 16
+// slots; here each gets a goroutine with a socket of its own, which ends within
+// the time limit. Names come from dns.src, which has no sockets.
+
+func ev_dns() (n) { n = 15 }
+func dns_slots() (n) { n = 16 }
+func dns_wait_ms() (n) { n = 2000 }
+
+// raw memory: eight counters, then the slots. A slot: state, the guest's port,
+// the length of its query up to the end of the question, then those bytes.
+func dc_asked() (n) { n = 0 }
+func dc_sent() (n) { n = 1 }
+func dc_answered() (n) { n = 2 }
+func dc_refused() (n) { n = 3 }
+func dc_removed() (n) { n = 4 }
+func dc_ignored() (n) { n = 5 }
+func dc_failed() (n) { n = 6 }
+func dc_dropped() (n) { n = 7 }
+func ds_free() (n) { n = 0 }
+func ds_new() (n) { n = 1 }
+func ds_waiting() (n) { n = 2 }
+func ds_size() (n) { n = 304 }
+func dns_memory_size() (n) { n = 64 + dns_slots() * ds_size() }
+func dns_slot(dm, i) (p) { p = dm + 64 + i * ds_size() }
+func dns_count(dm, which) { poke_u64(dm, which * 8, peek_u64(dm, which * 8) + 1) }
+
+func dns_report(dm) (s) {
+    s = ""
+    if dm == 0 { return }
+    names := split("asked sent answered refused removed ignored failed dropped", " ")
+    parts := []string{}
+    i := 0
+    for i < 8 {
+        parts = append(parts, names[i] + ":" + str(peek_u64(dm, i * 8)))
+        i = i + 1
+    }
+    s = join(parts, " ")
+}
+
+// the channels live as long as the process and are reused by every query
+type Resolver struct { address string  names []string  max int  outs []chan bytes }
+
+func new_resolver(address, names, max) (r) {
+    outs := []chan bytes{}
+    i := 0
+    for i < dns_slots() {
+        outs = append(outs, make(chan bytes))
+        i = i + 1
+    }
+    r = Resolver{address: address, names: names, max: max, outs: outs}
+}
+
+// what a goroutine hands back: verdict, replies ignored, count, TTL, addresses
+func dns_pack(verdict, ignored, addrs, ttl) (m) {
+    buf := alloc(64)
+    poke_u8(buf, 0, verdict)
+    poke_u32(buf, 4, ignored)
+    poke_u8(buf, 1, len(addrs))
+    poke_u8(buf, 2, ttl)
+    i := 0
+    for i < len(addrs) {
+        poke_u32(buf, 8 + i * 4, addrs[i])
+        i = i + 1
+    }
+    m = ptr_bytes(buf, 8 + 4 * len(addrs))
+    free(buf)
+}
+
+// one query: its own socket (the kernel picks the port), a new random id, and
+// only a reply from the resolver's address and port that matches is used
+func dns_ask(slot, resolver, name, id, out, events) {
+    ignored := 0
+    answered := false
+    fd := udp_socket(0)
+    if fd >= 0 {
+        query := dns_upstream(id, name)
+        if udp_sendto(fd, resolver, 53, query) == len(query) {
+            until := now_ms() + dns_wait_ms()
+            waiting := true
+            for waiting {
+                left := until - now_ms()
+                if left <= 0 { waiting = false }
+                else {
+                    _ := socket_timeout(fd, left)
+                    arena {
+                        m, from, port := udp_recvfrom(fd)
+                        if port == 0 { waiting = false }
+                        else if from != resolver || port != 53 { ignored = ignored + 1 }
+                        else {
+                            verdict, addrs, ttl := dns_judge(m, id, name)
+                            if verdict == dv_ignore() { ignored = ignored + 1 }
+                            else {
+                                out <- dns_pack(verdict, ignored, addrs, ttl)
+                                answered = true
+                                waiting = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        close(fd)
+    }
+    if answered == false { out <- dns_pack(dv_fail(), ignored, []int{}, 0) }
+    events <- event(ev_dns(), slot, 0)
+}
+
+// start the goroutines for queries the frame code has accepted
+func dns_service(dm, x, events) {
+    if dm == 0 { return }
+    i := 0
+    for i < dns_slots() {
+        p := dns_slot(dm, i)
+        if peek_u64(p, 0) == ds_new() {
+            poke_u64(p, 0, ds_waiting())
+            arena {
+                _, _, name := dns_parse_query(ptr_bytes(p + 32, peek_u64(p, 16)))
+                go dns_ask(i, x.address, name, kn_random32() & 0xffff, x.outs[i], events)
+            }
+        }
+        i = i + 1
+    }
+}
+
+func dns_busy(dm) (yes) {
+    yes = false
+    if dm == 0 { return }
+    i := 0
+    for i < dns_slots() {
+        if peek_u64(dns_slot(dm, i), 0) == ds_waiting() { yes = true }
+        i = i + 1
+    }
+}
+
+// the run is over: take a goroutine's answer and forget the query
+func dns_discard(dm, x, slot) {
+    if peek_u64(dns_slot(dm, slot), 0) != ds_waiting() { return }
+    out := x.outs[slot]
+    arena { _ := <-out }
+    poke_u64(dns_slot(dm, slot), 0, ds_free())
+}

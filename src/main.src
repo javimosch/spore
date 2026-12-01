@@ -1,9 +1,10 @@
 // spore <bzImage> --report FILE [--net on [--pcap F]] [--disk F | --disk-ro F] [--initrd F] [--cmdline S] [--ram-mib N]
 //       [--net-public on [--net-port25 on|off] [--tcp-deny CIDR]...]
+//       [--dns IP [--dns-name NAME|*.NAME]... [--dns-max N]]
 //       [--expect-file F] [--timeout-ms N] [--max-output N] [--repeat N] [--device P]
 // The guest's serial port is this process's stdin and stdout; the JSON report
 // goes to --report. The exit code names the outcome.
-type Report struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  runs int  fd_growth int  kvm_maps int  vm_growth_kib int  thread_growth int  lock_growth int  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int }
+type Report struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  runs int  fd_growth int  kvm_maps int  vm_growth_kib int  thread_growth int  lock_growth int  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string }
 
 func exit_code(status) (c) {
     c = 20
@@ -23,7 +24,7 @@ func exit_code(status) (c) {
 }
 
 func report(r, runs, fds, maps, growth, tasks) (rep) {
-    rep = Report{status: r.status, detail: r.detail, matched: r.matched, expected: r.expected, output_bytes: r.output_bytes, unknown_ports: r.unknown_ports, keyboard_commands: r.keyboard_commands, irq_raises: r.irq_raises, runs: runs, fd_growth: fds, kvm_maps: maps, vm_growth_kib: growth, thread_growth: tasks, lock_growth: 0, disk_reads: r.disk_reads, disk_writes: r.disk_writes, disk_flushes: r.disk_flushes, disk_io_errors: r.disk_io_errors, disk_refused: r.disk_refused, disk_bad_access: r.disk_bad_access, disk_irqs: r.disk_irqs, net_from_guest: r.net_from_guest, net_to_guest: r.net_to_guest, net_queue_peak: r.net_queue_peak, net_drops: r.net_drops, net_bad_access: r.net_bad_access, net_irqs: r.net_irqs, run_growth_kib: r.run_growth_kib, tcp_connections: r.tcp_connections, tcp_resets: r.tcp_resets, tcp_lost_frames: r.tcp_lost_frames}
+    rep = Report{status: r.status, detail: r.detail, matched: r.matched, expected: r.expected, output_bytes: r.output_bytes, unknown_ports: r.unknown_ports, keyboard_commands: r.keyboard_commands, irq_raises: r.irq_raises, runs: runs, fd_growth: fds, kvm_maps: maps, vm_growth_kib: growth, thread_growth: tasks, lock_growth: 0, disk_reads: r.disk_reads, disk_writes: r.disk_writes, disk_flushes: r.disk_flushes, disk_io_errors: r.disk_io_errors, disk_refused: r.disk_refused, disk_bad_access: r.disk_bad_access, disk_irqs: r.disk_irqs, net_from_guest: r.net_from_guest, net_to_guest: r.net_to_guest, net_queue_peak: r.net_queue_peak, net_drops: r.net_drops, net_bad_access: r.net_bad_access, net_irqs: r.net_irqs, run_growth_kib: r.run_growth_kib, tcp_connections: r.tcp_connections, tcp_resets: r.tcp_resets, tcp_lost_frames: r.tcp_lost_frames, dns: r.dns}
 }
 
 func finish(path, rep) {
@@ -44,7 +45,7 @@ func parse_allow(list) (table, hosts, ports, bad) {
     bad = ""
     hosts = []string{}
     ports = []int{}
-    table = alloc(pol_size())
+    table = alloc(table_size())
     if len(list) > 64 { bad = "at most 64 --tcp-allow entries"  return }
     i := 0
     for _, entry := range list {
@@ -140,11 +141,14 @@ func main() {
         k = k + 2
     }
     if len(a) < 2 { refuse(out, "usage", "usage: lxsup <bzImage> --report FILE [options]") }
-    cfg := Config{device: "/dev/kvm", image: read_file_bytes(a[1]), initrd: "", initrd_size: 0, cmdline: "", ram: 536870912, timeout_ms: 25000, max_output: 8388608, expect: []string{}, disk: "", disk_ro: 0, net: 0, pcap: "", allow: 0, lose: 0, iss: -1, socks: new_socks([]string{}, []int{}, 0)}
+    cfg := Config{device: "/dev/kvm", image: read_file_bytes(a[1]), initrd: "", initrd_size: 0, cmdline: "", ram: 536870912, timeout_ms: 25000, max_output: 8388608, expect: []string{}, disk: "", disk_ro: 0, net: 0, pcap: "", allow: 0, lose: 0, iss: -1, socks: new_socks([]string{}, []int{}, 0), resolver: new_resolver("", []string{}, 0)}
     repeat := 1
     allowed := []string{}
     loss := []string{}
     denied := []string{}
+    resolver := ""
+    names := []string{}
+    dns_max := -1
     public := 0
     port25 := -1
     connect_ms := 3000
@@ -174,6 +178,20 @@ func main() {
             port25 = 0
             if val == "on" { port25 = 1 }
         }
+        else if a[i] == "--dns" {
+            _, good := parse_ipv4(val)
+            if good == false || resolver != "" { refuse(out, "usage", "--dns takes one IPv4 address, once") }
+            resolver = val
+        }
+        else if a[i] == "--dns-name" {
+            pattern := dns_pattern(val)
+            if pattern == "" { refuse(out, "usage", "--dns-name takes NAME or *.NAME, not " + val) }
+            names = append(names, pattern)
+        }
+        else if a[i] == "--dns-max" {
+            dns_max = parse_int(val)
+            if str(dns_max) != val || dns_max < 0 || dns_max > 100000 { refuse(out, "usage", "--dns-max must be 0 to 100000") }
+        }
         else if a[i] == "--tcp-deny" { denied = append(denied, val) }
         else if a[i] == "--tcp-lose" { loss = split(val, ",") }
         else if a[i] == "--tcp-connect-ms" { connect_ms = parse_int(val) }
@@ -194,8 +212,10 @@ func main() {
         i = i + 2
     }
     if public == 0 && (len(denied) > 0 || port25 != -1) { refuse(out, "usage", "--tcp-deny and --net-port25 need --net-public on") }
-    if len(allowed) > 0 || public == 1 {
-        if cfg.net != 1 { refuse(out, "usage", "--tcp-allow and --net-public need --net on") }
+    if resolver == "" && (len(names) > 0 || dns_max != -1) { refuse(out, "usage", "--dns-name and --dns-max need --dns") }
+    if len(names) > 64 { refuse(out, "usage", "at most 64 --dns-name") }
+    if len(allowed) > 0 || public == 1 || resolver != "" {
+        if cfg.net != 1 { refuse(out, "usage", "--tcp-allow, --net-public and --dns need --net on") }
         if connect_ms < 1 || connect_ms > 20000 { refuse(out, "usage", "--tcp-connect-ms must be 1 to 20000") }
         table, hosts, ports, bad := parse_allow(allowed)
         if bad != "" { refuse(out, "usage", bad) }
@@ -204,6 +224,12 @@ func main() {
             if port25 == 1 { open25 = 1 }
             why := pol_build(table, open25, denied, read_file("/proc/net/fib_trie"))
             if why != "" { refuse(out, "usage", why) }
+        }
+        if resolver != "" {
+            poke_u64(table, pol_size(), 1)
+            most := dns_max
+            if most < 0 { most = 1000 }
+            cfg.resolver = new_resolver(resolver, names, most)
         }
         cfg.allow = table
         cfg.socks = new_socks(hosts, ports, connect_ms)

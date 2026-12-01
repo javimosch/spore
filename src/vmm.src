@@ -33,11 +33,11 @@ extern "kvmbridge" {
     fn kn_random32() int
 }
 
-type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string  allow int  lose int  iss int  socks Socks }
+type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver }
 type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int }
-type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int }
+type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string }
 // what the main thread keeps while a guest runs
-type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks }
+type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks  resolver Resolver }
 
 func zero_page() (n) { n = 0x10000 }
 func cmdline_at() (n) { n = 0x20000 }
@@ -539,6 +539,7 @@ func net_work(v, r0, events) (r) {
         r.socks = relay_service(r.net.tcp, r.socks, j, events, now)
         j = j + 1
     }
+    dns_service(r.net.dns, r.resolver, events)
     if r.net.broken != "" && r.status == "" {
         r.status = "bad_device_use"
         r.detail = "network: " + r.net.broken
@@ -546,12 +547,17 @@ func net_work(v, r0, events) (r) {
 }
 
 func execute(cfg, v, uart, events, replies, seen) (r) {
-    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap), socks: cfg.socks}
+    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap), socks: cfg.socks, resolver: cfg.resolver}
     if cfg.allow != 0 {
         r.net.allow = cfg.allow
         r.net.tcp = tcp_table()
         r.net.loss = cfg.lose
         r.net.iss = cfg.iss
+    }
+    if cfg.resolver.address != "" {
+        r.net.dns = alloc(dns_memory_size())
+        r.net.names = cfg.resolver.names
+        r.net.dns_max = cfg.resolver.max
     }
     r.net = capture_start(r.net)
     has_net := cfg.net
@@ -576,6 +582,11 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
         } else if kind >= ev_conn() && kind <= ev_writer_gone() {
             if r.net.tcp != 0 {
                 r.socks = relay_event(r.net.tcp, r.socks, kind, (e >> 40) & 0xffff, payload, events, now_ms())
+                r = net_work(v, r, events)
+            }
+        } else if kind == ev_dns() {
+            if r.net.dns != 0 {
+                r.net = dns_done(r.net, r.resolver, (e >> 40) & 0xffff)
                 r = net_work(v, r, events)
             }
         } else if kind == ev_input() {
@@ -685,7 +696,7 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
     }
     r = flush_out(r, buf)
     if r.net.tcp != 0 {
-        x, stuck := relay_stop(r.net.tcp, r.socks, events)
+        x, stuck := relay_stop(r.net.tcp, r.socks, events, r.net.dns, r.resolver)
         r.socks = x
         if stuck {
             r.status = "stuck_socket"
@@ -718,7 +729,7 @@ func verdict(cfg, r) (status, detail) {
 }
 
 func blank(status, detail) (res) {
-    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0, tcp_connections: 0, tcp_resets: 0, tcp_lost_frames: 0}
+    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0, tcp_connections: 0, tcp_resets: 0, tcp_lost_frames: 0, dns: ""}
 }
 
 func run_guest(cfg, ring, events, replies) (res) {
@@ -760,11 +771,12 @@ func run_guest(cfg, ring, events, replies) (res) {
     // what serving this guest added to our address space (a flood must not)
     growth := vm_size_kib() - before
     drops := drop_list(r.net)
+    looked := dns_report(r.net.dns)
     status, detail := verdict(cfg, r)
     // a thread may still be using a stuck VM: free nothing, the process ends
     if status != "stuck_vcpu" {
         destroy(v)
         free_net(r.net)
     }
-    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads, disk_writes: r.disk.writes, disk_flushes: r.disk.flushes, disk_io_errors: r.disk.io_errors, disk_refused: r.disk.refused, disk_bad_access: r.disk.bad_access, disk_irqs: r.disk.irqs, net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost}
+    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads, disk_writes: r.disk.writes, disk_flushes: r.disk.flushes, disk_io_errors: r.disk.io_errors, disk_refused: r.disk.refused, disk_bad_access: r.disk.bad_access, disk_irqs: r.disk.irqs, net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked}
 }
