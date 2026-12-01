@@ -1,0 +1,13 @@
+// asks policy.src itself: for each "A.B.C.D PORT" line of a file, the verdict
+func main() {
+    a := args()
+    table := alloc(pol_size())
+    for _, line := range split(read_file(a[1]), "\n") {
+        p := split(line, " ")
+        if len(p) == 2 {
+            ip, ok := parse_ipv4(p[0])
+            if ok { println(p[0] + " " + str(pol_verdict(table, ip, parse_int(p[1])))) }
+            else { println(p[0] + " unparsed") }
+        }
+    }
+}

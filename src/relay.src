@@ -3,7 +3,8 @@
 // one connects and then reads, one writes. They share no memory with the main
 // thread: bytes cross as values, and each side announces itself with an event.
 //
-// The only sockets spore opens are to the targets named by --tcp-allow.
+// The only sockets spore opens are to the targets named by --tcp-allow and, with
+// --net-public, to the public destinations policy.src permits.
 
 func ev_conn() (n) { n = 9 }
 func ev_data() (n) { n = 10 }
@@ -182,7 +183,17 @@ func relay_service(t, x0, slot, events, now) (x) {
         ks(sk, slot, kf_fd(), -1)
         ks(sk, slot, kf_reader(), 1)
         which := tcp_target(c)
-        go sock_side(slot, x.hosts[which], x.ports[which], x.connect_ms, x.cmds[slot], x.datas[slot], x.outs[slot], events)
+        host := ""
+        port := 0
+        if which >= 0 {
+            host = x.hosts[which]
+            port = x.ports[which]
+        } else {
+            // written from the 32 bits the policy checked
+            host = ip4_text(tcp_remote(c))
+            port = tcp_remote_port(c)
+        }
+        go sock_side(slot, host, port, x.connect_ms, x.cmds[slot], x.datas[slot], x.outs[slot], events)
         return
     }
     if st == ts_dead() {

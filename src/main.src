@@ -1,4 +1,5 @@
 // spore <bzImage> --report FILE [--net on [--pcap F]] [--disk F | --disk-ro F] [--initrd F] [--cmdline S] [--ram-mib N]
+//       [--net-public on [--net-port25 on|off] [--tcp-deny CIDR]...]
 //       [--expect-file F] [--timeout-ms N] [--max-output N] [--repeat N] [--device P]
 // The guest's serial port is this process's stdin and stdout; the JSON report
 // goes to --report. The exit code names the outcome.
@@ -33,20 +34,6 @@ func finish(path, rep) {
 
 func refuse(path, status, msg) { finish(path, report(blank(status, msg), 0, 0, 0, 0, 0)) }
 
-// numbers only: no names are looked up
-func parse_ipv4(s) (ip, ok) {
-    ip = 0
-    ok = false
-    parts := split(s, ".")
-    if len(parts) != 4 { return }
-    for _, p := range parts {
-        v := parse_int(p)
-        if str(v) != p || v < 0 || v > 255 { return }
-        ip = (ip << 8) | v
-    }
-    ok = true
-}
-
 func parse_port(s) (port) {
     port = parse_int(s)
     if str(port) != s || port < 1 || port > 65535 { port = 0 }
@@ -57,7 +44,7 @@ func parse_allow(list) (table, hosts, ports, bad) {
     bad = ""
     hosts = []string{}
     ports = []int{}
-    table = alloc(8 + 64 * 24)
+    table = alloc(pol_size())
     if len(list) > 64 { bad = "at most 64 --tcp-allow entries"  return }
     i := 0
     for _, entry := range list {
@@ -157,6 +144,9 @@ func main() {
     repeat := 1
     allowed := []string{}
     loss := []string{}
+    denied := []string{}
+    public := 0
+    port25 := -1
     connect_ms := 3000
     i := 2
     for i < len(a) {
@@ -175,6 +165,16 @@ func main() {
         }
         else if a[i] == "--pcap" { cfg.pcap = val }
         else if a[i] == "--tcp-allow" { allowed = append(allowed, val) }
+        else if a[i] == "--net-public" {
+            if val != "on" { refuse(out, "usage", "--net-public takes the word on") }
+            public = 1
+        }
+        else if a[i] == "--net-port25" {
+            if val != "on" && val != "off" { refuse(out, "usage", "--net-port25 takes on or off") }
+            port25 = 0
+            if val == "on" { port25 = 1 }
+        }
+        else if a[i] == "--tcp-deny" { denied = append(denied, val) }
         else if a[i] == "--tcp-lose" { loss = split(val, ",") }
         else if a[i] == "--tcp-connect-ms" { connect_ms = parse_int(val) }
         // for tests only: a known initial sequence number, so replies can be written in advance
@@ -193,11 +193,18 @@ func main() {
         else if a[i] != "--report" { refuse(out, "usage", "unknown option " + a[i]) }
         i = i + 2
     }
-    if len(allowed) > 0 {
-        if cfg.net != 1 { refuse(out, "usage", "--tcp-allow needs --net on") }
+    if public == 0 && (len(denied) > 0 || port25 != -1) { refuse(out, "usage", "--tcp-deny and --net-port25 need --net-public on") }
+    if len(allowed) > 0 || public == 1 {
+        if cfg.net != 1 { refuse(out, "usage", "--tcp-allow and --net-public need --net on") }
         if connect_ms < 1 || connect_ms > 20000 { refuse(out, "usage", "--tcp-connect-ms must be 1 to 20000") }
         table, hosts, ports, bad := parse_allow(allowed)
         if bad != "" { refuse(out, "usage", bad) }
+        if public == 1 {
+            open25 := 0
+            if port25 == 1 { open25 = 1 }
+            why := pol_build(table, open25, denied, read_file("/proc/net/fib_trie"))
+            if why != "" { refuse(out, "usage", why) }
+        }
         cfg.allow = table
         cfg.socks = new_socks(hosts, ports, connect_ms)
     }

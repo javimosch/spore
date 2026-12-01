@@ -185,6 +185,7 @@ func tcp_accept(t, slot, which, gport, rip, rport, seq, wnd, mss, iss) {
 
 func tcp_target(c) (which) { which = tg(c, tf_target()) }
 func tcp_remote(c) (ip) { ip = tg(c, tf_rip()) }
+func tcp_remote_port(c) (port) { port = tg(c, tf_rport()) }
 
 // the host socket is connected: answer the guest's SYN
 func tcp_connected(c) {

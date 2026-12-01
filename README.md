@@ -29,9 +29,32 @@ In the guest, route that address through `10.77.0.1`. Half-close and resets are
 passed on in both directions, a cut-off connection is reset rather than closed,
 and there are at most 64 connections.
 
-**This is not internet access.** There is no DNS and no rule about which
-destinations are safe: whatever you list is reachable, and there is no second
-block outside spore. Tested only against local servers.
+Whatever you list this way is reachable.
+
+**Public destinations only.** With `--net-public on` the guest may also connect
+to any public IPv4 address, by number. Blocked, with a reset to the guest and no
+socket: private, loopback, link-local (cloud metadata), carrier-grade NAT and the
+other special ranges in [src/policy.src](src/policy.src), multicast, every address
+the host shows in `/proc/net/fib_trie` when spore starts, your `--tcp-deny CIDR`
+list, and port 25 (`--net-port25 on` opens it; ports 465 and 587 are not
+blocked). Only an exact `--tcp-allow` entry gets past a block.
+
+**A second block outside spore:** `tools/jail.sh` loads
+[tools/jail.nft](tools/jail.nft) (the ranges written out again by hand) into a
+network namespace you made, then runs spore there without `CAP_NET_ADMIN`:
+
+    tools/jail.sh --netns PID [--allow IP:PORT] [--port25] [--deny CIDR] -- \
+        ./build/spore KERNEL --net on --net-public on ...
+
+It has its own exception and port 25 settings, and blocks the addresses of the
+namespace it is run from. It does **not** connect the namespace to anything.
+
+**Not shown: real internet access.** Both blocks were tested only on an offline
+network made of namespaces. There is no DNS, so no names. spore cannot know a
+router's public address or a VPN that uses public ranges: add them with
+`--tcp-deny` (and `--deny`). Addresses added while it runs are not seen. spore
+runs as root, and the jail is **not a sandbox**: nothing here is tested against a
+spore process that has been taken over.
 
 Known limits: data that arrives out of order is dropped, so recovery under
 repeated loss in both directions is slow (waits double, up to seconds; the virtual
@@ -48,7 +71,8 @@ this one.
 
 | path | holds |
 |---|---|
-| `src/` | the supervisor in MFL; `tcp.src` is the TCP state machine, `relay.src` the host sockets |
+| `src/` | the supervisor in MFL; `tcp.src` is the TCP state machine, `relay.src` the host sockets, `policy.src` the blocked destinations |
+| `tools/` | the outer block: `jail.sh`, `jail.nft` |
 | `bridge.h`, `bridge/` | the C bridge, one include chain |
 | `tests/` | small-guest tests, planted bugs, guest image scripts; `netpeer.py` is a separate Python peer by the same author |
 | `tests/linux/`, `tests/docker/` | Linux serial, disk, network and Docker checks, with QEMU references |
@@ -74,4 +98,14 @@ before reuse (a spore bug), and a new trace case had too short a deadline. Some
 batches ran past 30 s and were made smaller. Earlier the same day, with machin
 0.148.0 and a loaded host, `flush-order`, the forced-`fdatasync` workload and the
 network `trace` each ran past the supervisor's deadline once and passed on one
-rerun: these three have little time margin.
+rerun: these three have little time margin. **Correction:** when this was first
+written, the `device`, `flood` and `cycles` groups had not run on the TCP build;
+they were run on it on 2026-12-01 and passed.
+
+On 2026-12-01, with public-only blocking added, a written list of 212 commands
+passed on the final build, including 75 planted bugs and leaks and the offline
+blocking tests. Two commands failed first: a missing Docker base image (removed
+by an earlier cleanup, then rebuilt) and the Docker no-network check, which ran
+past the supervisor's deadline on a busy host. The previous build did the same in
+one of two tries, so this check has little time margin too. The QEMU reference
+answers were again the earlier ones.

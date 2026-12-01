@@ -1,0 +1,140 @@
+// Which destinations a guest may reach with --net-public. It depends on nothing
+// else, so tests/policy asks these very functions.
+//
+// The ranges are the entries of the IANA IPv4 special-purpose registry that are
+// not marked globally reachable, plus multicast. tools/jail.nft states them a
+// second time, by hand: do not generate one from the other.
+
+// reasons, numbered after the packet drop reasons in netstack.src
+func d_blocked_range() (n) { n = 24 }
+func d_blocked_local() (n) { n = 25 }
+func d_blocked_deny() (n) { n = 26 }
+func d_blocked_port25() (n) { n = 27 }
+
+func pol_in(ip, base, bits) (yes) { yes = (ip >> (32 - bits)) == (base >> (32 - bits)) }
+
+func ip4(a, b, c, d) (ip) { ip = (a << 24) | (b << 16) | (c << 8) | d }
+
+func pol_special(ip) (yes) {
+    yes = pol_in(ip, ip4(0, 0, 0, 0), 8) ||
+        pol_in(ip, ip4(10, 0, 0, 0), 8) ||
+        pol_in(ip, ip4(100, 64, 0, 0), 10) ||
+        pol_in(ip, ip4(127, 0, 0, 0), 8) ||
+        pol_in(ip, ip4(169, 254, 0, 0), 16) ||
+        pol_in(ip, ip4(172, 16, 0, 0), 12) ||
+        pol_in(ip, ip4(192, 0, 0, 0), 24) ||
+        pol_in(ip, ip4(192, 0, 2, 0), 24) ||
+        pol_in(ip, ip4(192, 88, 99, 0), 24) ||
+        pol_in(ip, ip4(192, 168, 0, 0), 16) ||
+        pol_in(ip, ip4(198, 18, 0, 0), 15) ||
+        pol_in(ip, ip4(198, 51, 100, 0), 24) ||
+        pol_in(ip, ip4(203, 0, 113, 0), 24) ||
+        pol_in(ip, ip4(224, 0, 0, 0), 4) ||
+        pol_in(ip, ip4(240, 0, 0, 0), 4)
+}
+
+// The policy lives in the same raw block as the allow list (netstack.src), after
+// its 64 entries: public, port 25 open, a count, then (base, bits, reason).
+func pol_at() (n) { n = 8 + 64 * 24 }
+func pol_max() (n) { n = 256 }
+func pol_size() (n) { n = pol_at() + 24 + pol_max() * 24 }
+
+func pol_public(table) (yes) { yes = table != 0 && peek_u64(table, pol_at()) == 1 }
+
+func pol_add(table, base, bits, why) (ok) {
+    n := peek_u64(table, pol_at() + 16)
+    ok = n < pol_max()
+    if ok == false { return }
+    at := pol_at() + 24 + n * 24
+    poke_u64(table, at, base)
+    poke_u64(table, at + 8, bits)
+    poke_u64(table, at + 16, why)
+    poke_u64(table, pol_at() + 16, n + 1)
+}
+
+// 0: this destination is public and may be connected to. Otherwise why not.
+// Exceptions (--tcp-allow) are looked up before this is asked.
+func pol_verdict(table, ip, port) (why) {
+    why = 0
+    if pol_special(ip) { why = d_blocked_range()  return }
+    i := 0
+    for i < peek_u64(table, pol_at() + 16) {
+        at := pol_at() + 24 + i * 24
+        bits := peek_u64(table, at + 8)
+        if bits == 0 || pol_in(ip, peek_u64(table, at), bits) { why = peek_u64(table, at + 16)  return }
+        i = i + 1
+    }
+    if port == 25 && peek_u64(table, pol_at() + 8) != 1 { why = d_blocked_port25() }
+}
+
+// numbers only: no names are looked up
+func parse_ipv4(s) (ip, ok) {
+    ip = 0
+    ok = false
+    parts := split(s, ".")
+    if len(parts) != 4 { return }
+    for _, p := range parts {
+        v := parse_int(p)
+        if str(v) != p || v < 0 || v > 255 { return }
+        ip = (ip << 8) | v
+    }
+    ok = true
+}
+
+func ip4_text(ip) (s) {
+    s = str((ip >> 24) & 255) + "." + str((ip >> 16) & 255) + "." + str((ip >> 8) & 255) + "." + str(ip & 255)
+}
+
+// A.B.C.D/N written the one canonical way, with no bits set below the mask
+func parse_cidr(s) (base, bits, ok) {
+    base = 0
+    bits = 0
+    ok = false
+    p := split(s, "/")
+    if len(p) != 2 { return }
+    ip, good := parse_ipv4(p[0])
+    n := parse_int(p[1])
+    if good == false || str(n) != p[1] || n < 0 || n > 32 { return }
+    if ((ip << n) & 0xffffffff) != 0 { return }
+    base = ip
+    bits = n
+    ok = true
+}
+
+// every address this host (or network namespace) holds, from the text of
+// /proc/net/fib_trie: a "|-- ADDRESS" line followed by "/32 host LOCAL"
+func parse_local(text) (ips) {
+    ips = []int{}
+    last := -1
+    for _, line := range split(text, "\n") {
+        t := trim(line)
+        if has_prefix(t, "|-- ") {
+            ip, ok := parse_ipv4(replace(t, "|-- ", ""))
+            last = -1
+            if ok { last = ip }
+        } else if t == "/32 host LOCAL" && last >= 0 {
+            seen := false
+            for _, have := range ips {
+                if have == last { seen = true }
+            }
+            if seen == false { ips = append(ips, last) }
+        }
+    }
+}
+
+// the policy of --net-public: this host's addresses, then the --tcp-deny list
+func pol_build(table, port25, denied, local_text) (bad) {
+    bad = ""
+    local := parse_local(local_text)
+    if len(local) == 0 { bad = "--net-public: the host's own addresses cannot be read from /proc/net/fib_trie"  return }
+    poke_u64(table, pol_at(), 1)
+    poke_u64(table, pol_at() + 8, port25)
+    for _, ip := range local {
+        if pol_add(table, ip, 32, d_blocked_local()) == false { bad = "too many blocked addresses"  return }
+    }
+    for _, entry := range denied {
+        base, bits, ok := parse_cidr(entry)
+        if ok == false { bad = "--tcp-deny takes A.B.C.D/N with no bits below the mask, not " + entry  return }
+        if pol_add(table, base, bits, d_blocked_deny()) == false { bad = "too many blocked addresses"  return }
+    }
+}

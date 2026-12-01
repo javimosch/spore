@@ -3,6 +3,7 @@
 named case.
 usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py tcp-linux WORK FIRST LAST
+       mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
        mutants.py leak WORK frames|trace|canary
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
        mutants.py leak-unlisted WORK trace|canary
@@ -105,6 +106,33 @@ UNLISTED = ("netdev.src", "        which := allow_target(d.allow, rip, rport)\n"
         }
 """)
 
+# --net-public and the jail. name, [(file, original, planted)...], what runs
+# ("table", or a case and layers of tests/block/net.py), words its failure holds
+SPORE_OFF = ("policy.src", "    why = 0\n    if pol_special(ip)", "    why = 0\n    if table != 0 { return }\n    if pol_special(ip)")
+def policy(old, new):
+    return [("policy.src", old, new)]
+BLOCK = [
+    ("one range missing", policy("        pol_in(ip, ip4(169, 254, 0, 0), 16) ||\n", ""), "table", ["FAIL table:", "169.254."]),
+    ("mask one bit too wide", policy("ip4(100, 64, 0, 0), 10)", "ip4(100, 64, 0, 0), 9)"), "table", ["FAIL table:", "100."]),
+    ("mask one bit too narrow", policy("ip4(172, 16, 0, 0), 12)", "ip4(172, 16, 0, 0), 13)"), "table", ["FAIL table:", "172."]),
+    ("first address of a range missed", policy("pol_in(ip, ip4(10, 0, 0, 0), 8)", "(ip > ip4(10, 0, 0, 0) && ip <= ip4(10, 255, 255, 255))"), "table", ["FAIL table:", "10.0.0.0 24"]),
+    ("last address of a range missed", policy("pol_in(ip, ip4(198, 18, 0, 0), 15)", "(ip >= ip4(198, 18, 0, 0) && ip < ip4(198, 19, 255, 255))"), "table", ["FAIL table:", "198.19.255.255"]),
+    ("port 25 allowed", policy("    if port == 25 && peek_u64(table, pol_at() + 8) != 1 { why = d_blocked_port25() }\n", ""), "table", ["FAIL table:", "93.184.215.14 27"]),
+    ("local addresses not read", policy("    for _, ip := range local {", "    for _, ip := range []int{} {"), "blocked one", ["HEARD", "11.11.11.11"]),
+    ("deny list ignored", policy("    for _, entry := range denied {", "    for _, entry := range []string{} {"), "blocked one", ["HEARD", "13.13.13.13"]),
+    ("exception ignores the port", [("netstack.src", " && peek_u64(allow, 16 + i * 24) == port", "")], "exceptions", ["FAIL exceptions, both"]),
+    ("checks one address, connects another", [("relay.src", "host = ip4_text(tcp_remote(c))", "host = ip4_text(tcp_remote(c) ^ 1)")], "public", ["FAIL"]),
+    ("only the first SYN is blocked", [("netdev.src", "            if blocked == 0 { which = -2 }\n", """            last := pol_size() - 8
+            if blocked != 0 {
+                if peek_u64(d.allow, last) == rip + 1 { blocked = 0 }
+                poke_u64(d.allow, last, rip + 1)
+            }
+            if blocked == 0 { which = -2 }
+""")], "again", ["FAIL"]),
+    ("one jail rule missing", [SPORE_OFF, ("tools/jail.nft", "        ip daddr 192.168.0.0/16 counter reject\n", "")], "blocked two", ["HEARD", "192.168.50.1"]),
+    ("spore keeps CAP_NET_ADMIN", [("tools/jail.sh", "setpriv --bounding-set=-net_admin --inh-caps=-net_admin -- ", "")], "privilege", ["CAP_NET_ADMIN is there"]),
+]
+
 # one shape for all three: name, file, original, planted, test script, group, case
 SETS = {
     "net": [(n, f, o, p, "tests/test.py", g, c) for n, f, o, p, g, c in NET],
@@ -113,20 +141,21 @@ SETS = {
     "tcp": [(n, f, o, p, "tests/tcp/segments.py", c, c) for n, f, o, p, c in TCP],
 }
 
-def copy_with(d, f, old, new):
+def copy_with(d, f, old, new, more=()):
     """A copy of the repo with the bug planted, built into d/out."""
     t = os.path.join(d, "repo")
     os.makedirs(t)
-    for name in ("src", "bridge", "tests"):
+    for name in ("src", "bridge", "tests", "tools"):
         shutil.copytree(os.path.join(root, name), os.path.join(t, name), ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("bridge.h", "build.sh"):
         shutil.copy2(os.path.join(root, name), os.path.join(t, name))
-    if f.endswith(".src"):
-        f = "src/" + f
-    s = open(os.path.join(t, f)).read()
-    if s.count(old) != 1:
-        raise SystemExit("planting text found %d times in %s" % (s.count(old), f))
-    open(os.path.join(t, f), "w").write(s.replace(old, new))
+    for f, old, new in [(f, old, new)] + list(more):
+        if f.endswith(".src"):
+            f = "src/" + f
+        s = open(os.path.join(t, f)).read()
+        if s.count(old) != 1:
+            raise SystemExit("planting text found %d times in %s" % (s.count(old), f))
+        open(os.path.join(t, f), "w").write(s.replace(old, new))
     b = subprocess.run(["./build.sh", d + "/out"], cwd=t, capture_output=True, text=True, timeout=25)
     if b.returncode:
         raise SystemExit("did not build: " + b.stderr[-600:])
@@ -170,6 +199,25 @@ def leak_unlisted(work, how):
         print("%-7s unlisted-connect leak, seen by %s: %s" % ("caught" if ok else "MISSED", how, " ".join(text.split())[:260]))
         sys.exit(0 if ok else 1)
 
+def block_bugs(work, first, last):
+    done = []
+    for name, edits, cmd, words in BLOCK[first:last]:
+        with tempfile.TemporaryDirectory() as d:
+            t = copy_with(d, *edits[0], more=edits[1:])
+            if cmd == "table":
+                argv = ["tests/block/table.py", d + "/out"]
+            else:
+                argv = ["tests/block/net.py", os.path.abspath(work), d + "/out"] + cmd.split()
+            r = subprocess.run([sys.executable, "-B"] + argv, cwd=t, capture_output=True, text=True, timeout=24)
+            text = " ".join((r.stdout + r.stderr).split())
+            ok = r.returncode != 0 and all(w in text for w in words)
+            done.append(ok)
+            print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, text[:170]))
+    print("%d/%d caught (block mutants %d to %d of %d)" % (sum(done), len(done), first, first + len(done) - 1, len(BLOCK)))
+    sys.exit(0 if done and all(done) else 1)
+
+if sys.argv[1] == "block":
+    block_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
 def linux_bugs(work, first, last):
     done = []
     for name, f, old, new, cmd, words in TCP_LINUX[first:last]:

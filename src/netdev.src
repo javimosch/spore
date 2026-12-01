@@ -399,19 +399,28 @@ func tcp_segment(d0, now) (d) {
         tcp_input(tconn(d.tcp, slot), seg, n, now)
         return
     }
+    blocked := 0
     if (flags & 0x17) == 2 {
+        // an exception first; otherwise, with --net-public, the policy decides.
+        // -2: connect to the very address and port the guest asked for
         which := allow_target(d.allow, rip, rport)
+        if which < 0 && pol_public(d.allow) {
+            blocked = pol_verdict(d.allow, rip, rport)
+            if blocked == 0 { which = -2 }
+        }
+        wanted := which != -1
         room := tcp_free_slot(d.tcp)
-        if which >= 0 && room >= 0 {
+        if wanted && room >= 0 {
             iss := d.iss
             if iss < 0 { iss = kn_random32() }
             tcp_accept(d.tcp, room, which, gport, rip, rport, be32(seg, 4), be16(seg, 14), tcp_peer_mss(seg, (peek_u8(seg, 12) >> 4) * 4), iss)
             return
         }
-        if which >= 0 && tcp_make_room(d.tcp) { return }
+        if wanted && tcp_make_room(d.tcp) { return }
     }
     // no connection and none to be had: a reset (a reset itself is ignored)
     length, why := tcp(d.frame_in, n, d.frame_out)
+    if blocked != 0 { dropped(d, blocked) }
     if length > 0 { d = send_frame(d, length) }
     else { dropped(d, why) }
 }

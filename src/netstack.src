@@ -30,7 +30,8 @@ func d_udp_bad_checksum() (n) { n = 20 }
 func d_tcp_bad() (n) { n = 21 }
 func d_tcp_reset_ignored() (n) { n = 22 }
 func d_reply_queue_full() (n) { n = 23 }
-func d_count() (n) { n = 24 }
+// 24 to 27 are the blocked destinations of policy.src
+func d_count() (n) { n = 28 }
 
 // not a drop: a checked TCP segment for an allowed address
 func d_connection() (n) { n = 100 }
@@ -56,7 +57,7 @@ func allow_target(allow, ip, port) (which) {
 }
 
 func drop_name(i) (s) {
-    names := "- runt oversize not_our_mac spoofed_mac ipv6 other_ethertype bad_arp arp_other_address ip_bad_header ip_options ip_bad_length ip_bad_checksum ip_fragment other_destination spoofed_source other_protocol icmp_bad icmp_not_echo udp_bad_length udp_bad_checksum tcp_bad tcp_reset_ignored reply_queue_full"
+    names := "- runt oversize not_our_mac spoofed_mac ipv6 other_ethertype bad_arp arp_other_address ip_bad_header ip_options ip_bad_length ip_bad_checksum ip_fragment other_destination spoofed_source other_protocol icmp_bad icmp_not_echo udp_bad_length udp_bad_checksum tcp_bad tcp_reset_ignored reply_queue_full blocked_range blocked_local blocked_deny blocked_port25"
     s = split(names, " ")[i]
 }
 
@@ -240,7 +241,9 @@ func ipv4(f, n, out, allow) (length, why) {
     if (be16(f, 20) & 0x3fff) != 0 { why = d_ip_fragment()  return }
     // TCP to an allowed address goes to a connection; everything else below is
     // as if there were no list
-    if peek_u8(f, 23) == 6 && allow_ip(allow, be32(f, 30)) {
+    // With --net-public every TCP destination but the supervisor goes there too,
+    // and the connection code asks the policy before any socket exists.
+    if peek_u8(f, 23) == 6 && (allow_ip(allow, be32(f, 30)) || (pol_public(allow) && be32(f, 30) != sup_ip())) {
         if be32(f, 26) != guest_ip() { why = d_spoofed_source() }
         else if tcp_checked(f, total - 20) == false { why = d_tcp_bad() }
         else { why = d_connection() }

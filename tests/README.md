@@ -115,6 +115,23 @@ Each builds a copy of the repo with one bug; a named case must fail.
 `--tcp-allow`, which three checks must each see. The leaks connect only to
 127.0.0.1.
 
+### Public-only blocking (`--net-public`, `tools/jail.sh`)
+
+Needs root, `nft`, `setpriv`, `nsenter`, and the TCP work directory. Offline: all
+runs in network namespaces the test makes. `OFF` is a build with the verdict in
+`src/policy.src` forced to allow (see `SPORE_OFF` in `mutants.py`), to test the
+jail alone and, without it, the control.
+
+    tests/block/table.py B                  # the ranges, typed again, against policy.src
+    N="tests/block/net.py W/tcp"
+    $N B gate                               # no blocking: listeners and captures work
+    $N B public
+    $N B blocked both; $N B blocked one     # both layers; spore alone
+    $N OFF blocked two; $N OFF blocked none # jail alone; control
+    # the same four with `raw` (destinations a Linux guest will not send to)
+    # then, with B: again exceptions port25 closed privilege trace round
+    tests/mutants.py block W/tcp 0 3        # 13 bugs; run 6 onwards one at a time
+
 ### TCP (`--tcp-allow`)
 
     tests/tcp/prepare.sh W                    # W/tcp, after tests/linux/prepare.sh; T=tests/tcp
