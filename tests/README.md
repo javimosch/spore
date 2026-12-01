@@ -129,7 +129,7 @@ jail alone and, without it, the control.
     $N B blocked both; $N B blocked one     # both layers; spore alone
     $N OFF blocked two; $N OFF blocked none # jail alone; control
     # the same four with `raw` (destinations a Linux guest will not send to)
-    # then, with B: again exceptions port25 closed privilege trace round
+    # then, with B: again exceptions "port25 1" "port25 2" closed privilege trace round
     tests/mutants.py block W/tcp 0 3        # 13 bugs; run 6 onwards one at a time
 
 ### TCP (`--tcp-allow`)

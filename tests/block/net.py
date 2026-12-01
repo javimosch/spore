@@ -2,6 +2,7 @@
 """--net-public and tools/jail.sh on an offline network. Needs root and KVM.
 usage: net.py WORK BUILD CASE [LAYERS]      WORK: the tcp work directory
 CASE    gate public blocked raw again exceptions port25 closed privilege trace round
+LAYERS  for port25: 1 or 2, a part of its cases (default: all)
 LAYERS  for blocked and raw: both, one (spore alone), two (jail alone: BUILD
         must be a build with spore's blocking removed), none (the same build)
 Everything runs in network namespaces made here: an outer one standing for the
@@ -133,7 +134,7 @@ def boot(net, work, build, layers, commands, extra=[], jail=[], trace=None, tag=
         steps.append(("t%d" % i, c, lambda got: None))
     w = wrap(net, layers, jail)
     if trace:
-        w = w + ["strace", "-f", "-o", trace, "-e", "trace=" + ntest.NET_CALLS + ",openat"]
+        w = w + ["strace", "-f", "--seccomp-bpf", "-o", trace, "-e", "trace=" + ntest.NET_CALLS + ",openat"]
     rep, answers = ntest.sup_run(work, build, steps, extra=options(layers, extra), wrap=w, tag=tag)
     time.sleep(0.3)
     return rep, [answers.get("t%d" % i, "(none)") for i in range(len(commands))]
@@ -289,9 +290,12 @@ def exceptions(net, work, build, layers):
 
 def port25(net, work, build, layers):
     cmd = ["tcpc %s 25 both:2000:2000" % PUBLIC[0]]
-    for name, extra, jail, ok in (("neither", [], [], False), ("spore only", ["--net-port25", "on"], [], False),
-                                  ("jail only", [], ["--port25"], False), ("spore off, jail open", ["--net-port25", "off"], ["--port25"], False),
-                                  ("both", ["--net-port25", "on"], ["--port25"], True)):
+    cases = (("neither", [], [], False), ("spore only", ["--net-port25", "on"], [], False),
+             ("jail only", [], ["--port25"], False), ("spore off, jail open", ["--net-port25", "off"], ["--port25"], False),
+             ("both", ["--net-port25", "on"], ["--port25"], True))
+    # five boots can pass the 30 s step limit: part 1 and part 2 run them apart
+    part = {"1": cases[:3], "2": cases[3:]}.get(layers, cases)
+    for name, extra, jail, ok in part:
         before = len(net.heard())
         rep, got = boot(net, work, build, "both", cmd, extra=extra, jail=jail)
         worked = "bad=0 end=eof" in got[0]
@@ -299,7 +303,7 @@ def port25(net, work, build, layers):
         n = sum(x for _, x in net.counters())
         if worked != ok or len(net.heard()) - before != int(ok) or stopped_by_spore != ("--net-port25" not in extra or "off" in extra) or (name == "spore only") != (n > 0):
             sys.exit("FAIL port25, %s: %r drops %r jail %d" % (name, got, drops(rep), n))
-    print("ok port25: closed by default; opens only with --net-port25 on and the jail's --port25")
+    print("ok port25: closed by default, opens only with both settings; checked: %s" % ", ".join(c[0] for c in part))
 
 def closed(net, work, build, layers):
     cmds = [attempt(a, 80) for a in PUBLIC]

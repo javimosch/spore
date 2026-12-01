@@ -49,7 +49,7 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <div class="card"><h3>Virtio disk</h3><p>A block device for the guest.</p></div>
 <div class="card"><h3>Virtio network card</h3><p>By default its network ends in the supervisor: ARP, ping, a UDP echo, and a reset for TCP.</p></div>
 <div class="card"><h3>TCP to listed targets</h3><p>TCP written in MFL carries connections to destinations you list. Tested with local servers only.</p></div>
-<div class="card"><h3>Public destinations only</h3><p>An opt-in blocks private and other special addresses in spore and again in an outer script. Tested on an offline network only: not shown on the real internet, no DNS, not a sandbox.</p></div>
+<div class="card"><h3>Public destinations only</h3><p>An opt-in blocks private and other special addresses in spore and again in an outer script. Blocking controls tested offline. One small plain-HTTP test over the real internet, behind an extra outer rule. No DNS, no HTTPS tried, not a sandbox.</p></div>
 </div>
 <h2>What was checked, and where</h2>
 <p><strong>From this repo, 2026-12-01</strong> (one disposable container, one host, machin 0.150.0): 212 listed commands passed on the final build: small guests, stock Ubuntu Linux 6.8 serial, disk, network and Docker checks, TCP and offline blocking tests, and 75 planted bugs and leaks. The QEMU references were made earlier. Some checks have little time margin on a loaded host; one needed a rerun.</p>

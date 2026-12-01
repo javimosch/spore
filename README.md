@@ -49,8 +49,13 @@ network namespace you made, then runs spore there without `CAP_NET_ADMIN`:
 It has its own exception and port 25 settings, and blocks the addresses of the
 namespace it is run from. It does **not** connect the namespace to anything.
 
-**Not shown: real internet access.** Both blocks were tested only on an offline
-network made of namespaces. There is no DNS, so no names. spore cannot know a
+**Little shown on the real internet.** The blocking controls (each layer alone,
+and none) run only on an offline network made of namespaces. One later test, from
+a local container on one network, with an extra outer rule that let out only the
+test destinations: the guest fetched a file by plain HTTP from a numeric public
+address five times unchanged and got a reply from a second one; the blocked
+destinations it tried got no packet. No HTTPS was tried. There is no DNS, so no
+names. spore cannot know a
 router's public address or a VPN that uses public ranges: add them with
 `--tcp-deny` (and `--deny`). Addresses added while it runs are not seen. spore
 runs as root, and the jail is **not a sandbox**: nothing here is tested against a
