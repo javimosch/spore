@@ -8,84 +8,116 @@ calls. The pair to `cell`: **cell shares the host's kernel; spore brings its own
 
 **A low-level learning project, not a product. No security claim:** it is not a
 proven isolation boundary. The name is a working name; trademark, domain and
-package names are not checked. [MIT license](LICENSE).
+package names are not checked. [MIT license](LICENSE). There is no release yet:
+the version is `0.1.0-dev`.
 
 [Project page](https://javimosch.github.io/spore/) ·
 [cell](https://github.com/javimosch/cell)
 
 ## What it does today
 
-One vCPU Linux guest with a serial console (16550), a virtio disk and a virtio
-network card. By default **the network ends in the supervisor:** it answers ARP,
-ping and a UDP echo, resets TCP, and opens no socket.
+| | |
+|---|---|
+| guest | one x86-64 Linux virtual CPU booted from a bzImage, told it runs in a virtual machine (CPUID hypervisor bit), so it uses the KVM clock |
+| console | 16550 serial port: spore's stdin and stdout |
+| disk | one virtio block device, read-write (locked) or read-only |
+| network | one virtio network card; what it reaches is below |
 
-**TCP to listed destinations.** With `--tcp-allow GUESTIP:PORT=HOSTIP:PORT`
-(repeatable, numeric only) spore ends the guest's TCP connection itself, written
-in MFL, and carries it over a host socket to that one target:
+### Network reach: nothing unless you say so
 
-    --net on --tcp-allow 192.0.2.1:9000=127.0.0.1:8000
+With only `--net on`, **the network ends in spore:** it answers ARP, ping and a
+UDP echo, resets TCP, and opens no socket.
 
-In the guest, route that address through `10.77.0.1`. Half-close and resets are
-passed on in both directions, a cut-off connection is reset rather than closed,
-and there are at most 64 connections.
+**Listed targets** (`--tcp-allow GUESTIP:PORT=HOSTIP:PORT`, repeatable, numeric).
+spore ends the guest's TCP connection itself, with TCP written in MFL, and
+carries it over a host socket to that one target. In the guest, route the
+address through `10.77.0.1`. Half-close and resets are passed on both ways, a
+cut-off connection is reset rather than closed, and there are at most 64
+connections. Whatever you list is reachable.
 
-Whatever you list this way is reachable.
+**Public destinations** (`--net-public on`). The guest may also connect to any
+public IPv4 address. Blocked, with a reset and no socket: private, loopback,
+link-local (cloud metadata), carrier-grade NAT and the other special ranges in
+[src/policy.src](src/policy.src), multicast, every address the host shows in
+`/proc/net/fib_trie` when spore starts, your `--tcp-deny CIDR` list, and port 25
+(`--net-port25 on` opens it; ports 465 and 587 are not blocked). Only an exact
+`--tcp-allow` entry gets past a block.
 
-**Public destinations only.** With `--net-public on` the guest may also connect
-to any public IPv4 address, by number. Blocked, with a reset to the guest and no
-socket: private, loopback, link-local (cloud metadata), carrier-grade NAT and the
-other special ranges in [src/policy.src](src/policy.src), multicast, every address
-the host shows in `/proc/net/fib_trie` when spore starts, your `--tcp-deny CIDR`
-list, and port 25 (`--net-port25 on` opens it; ports 465 and 587 are not
-blocked). Only an exact `--tcp-allow` entry gets past a block.
+**Names** (`--dns RESOLVER_IP --dns-name NAME|*.NAME`). The guest's
+`resolv.conf` names `10.77.0.1`. Only listed names are looked up; **none listed
+means none**. spore is not a pipe: it writes its own query (random ID, the
+checked name, type A) to your one resolver, accepts only the matching reply from
+its address and port 53, and writes its own answer: A records only, at most 8,
+TTL at most 60 s. `AAAA` gets an empty answer, other types are refused.
+Addresses the public policy would block are removed from answers (unless listed
+with `--tcp-allow`), and connections are judged by address again whatever DNS
+said. At most 16 queries wait at once and `--dns-max` (1000) per run. The
+resolver may be a private one: naming it lets spore send DNS to it, and does not
+let the guest connect to it. **A wildcard lets the guest send data out inside
+names;** the resolver and the domain's name server see every lookup.
 
-**A second block outside spore:** `tools/jail.sh` loads
+**A second block outside spore:** [tools/jail.sh](tools/jail.sh) loads
 [tools/jail.nft](tools/jail.nft) (the ranges written out again by hand) into a
 network namespace you made, then runs spore there without `CAP_NET_ADMIN`:
 
-    tools/jail.sh --netns PID [--allow IP:PORT] [--port25] [--deny CIDR] -- \
+    tools/jail.sh --netns PID [--allow IP:PORT] [--port25] [--deny CIDR] [--dns IP] -- \
         ./build/spore KERNEL --net on --net-public on ...
 
-It has its own exception and port 25 settings, and blocks the addresses of the
+Only TCP leaves that namespace, plus UDP to the `--dns` address on port 53. Its
+exceptions are separate from spore's, and it blocks the addresses of the
 namespace it is run from. It does **not** connect the namespace to anything.
 
-**Little shown on the real internet.** The blocking controls (each layer alone,
-and none) run only on an offline network made of namespaces. One later test, from
-a local container on one network, with an extra outer rule that let out only the
-test destinations: the guest fetched a file by plain HTTP from a numeric public
-address five times unchanged and got a reply from a second one; the blocked
-destinations it tried got no packet. No HTTPS was tried. There is no DNS, so no
-names. spore cannot know a
-router's public address or a VPN that uses public ranges: add them with
-`--tcp-deny` (and `--deny`). Addresses added while it runs are not seen. spore
-runs as root, and the jail is **not a sandbox**: nothing here is tested against a
-spore process that has been taken over.
+**Limits.** spore cannot know a router's public address or a VPN that uses
+public ranges: add them with `--tcp-deny` (and `--deny`). Addresses added while
+it runs are not seen. No DNS over TCP, no IPv6, no incoming connections, no UDP
+forwarding. Data that arrives out of order is dropped, so recovery under
+repeated loss is slow. spore runs as whoever starts it (root for the jail), and
+**nothing here is tested against a hostile guest or a taken-over spore**.
 
-Known limits: data that arrives out of order is dropped, so recovery under
-repeated loss in both directions is slow (waits double, up to seconds; the virtual
-link lost nothing in these tests unless told to). No window scaling, SACK,
-timestamps, IPv6, incoming connections or UDP forwarding. No speed result.
+## Use it
 
-The tests in this repo boot a stock Ubuntu 6.8 kernel, keep ext4 data through a
-reboot and a killed supervisor, and run a local Docker container in the guest with
-no network. **Power loss was not tested.** Multiple vCPUs and a bare-metal LLM
-boot were earlier experiments with other versions and are **not** features of
-this one.
+    ./build.sh                                   # needs machin 0.150.0 or later
+    ./build/spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 reboot=k panic=-1' \
+        --expect-file expected.txt --report report.json
+
+**Success needs `--expect-file`:** every listed console line, in order, and then
+a reboot. A reboot alone proves nothing and exits `98`.
+
+### For agents
+
+spore follows the [agent-first CLI specs](https://cli-specs.intrane.fr) for
+output and `guide`:
+
+| command | gives |
+|---|---|
+| `spore guide` | the manual as JSON: model, loop, concepts, every flag, examples, gotchas (`--human` for markdown). Start here |
+| `spore help-json` | commands, flags and exit codes as JSON |
+| `spore help`, `spore version [--json]` | |
+
+- **Streams:** stdout is the guest's console, byte for byte (it may hold escape
+  codes the guest wrote; spore adds none). The result is the JSON file given with
+  `--report`. A failure writes **one JSON error line** to stderr; nothing else.
+- **Exit status** equals `error.code`: `0` success; `80`–`86` fix the arguments;
+  `91`–`99` the guest or a resource failed; `105` deadline (the only
+  `recoverable` one); `110`–`115` a spore fault. `spore help-json` lists all.
+- Never prompts and never retries. `--json`, `--yes` and `--no-interactive` are
+  accepted everywhere.
+- spore has no server, so the specs' HTTP routes do not apply. Other specs of
+  the family (feedback, update, telemetry, daemon) are not implemented.
 
 ## Layout
 
 | path | holds |
 |---|---|
-| `src/` | the supervisor in MFL; `tcp.src` is the TCP state machine, `relay.src` the host sockets, `policy.src` the blocked destinations |
+| `src/` | the supervisor in MFL: `cli.src` (commands, flags, exit codes, guide), `tcp.src` (TCP), `relay.src` (host sockets), `policy.src` (blocked destinations), `dns.src` (DNS messages), `resolve.src` (DNS sockets) |
 | `tools/` | the outer block: `jail.sh`, `jail.nft` |
 | `bridge.h`, `bridge/` | the C bridge, one include chain |
-| `tests/` | small-guest tests, planted bugs, guest image scripts; `netpeer.py` is a separate Python peer by the same author |
-| `tests/linux/`, `tests/docker/` | Linux serial, disk, network and Docker checks, with QEMU references |
+| `tests/` | small-guest tests, planted bugs, guest image scripts, and one directory per area |
 
 ## Build and test
 
-Needs Linux x86-64, `machin` 0.150.0 or later, a C compiler, `as`, `ld`, `objcopy`, `nm`, Python
-3, and `/dev/kvm` for the tests.
+Needs Linux x86-64, `machin` 0.150.0 or later, a C compiler, `as`, `ld`,
+`objcopy`, `nm`, Python 3, and `/dev/kvm` for the tests.
 
     ./build.sh
     tests/test.py build frames    # 69 cases
@@ -94,23 +126,22 @@ Needs Linux x86-64, `machin` 0.150.0 or later, a C compiler, `as`, `ld`, `objcop
 [tests/README.md](tests/README.md). Run them in a disposable environment, one
 step at a time, each under a 30 s limit.
 
-On 2026-11-30, with the released machin 0.150.0 in a disposable container on one
-host, the small-guest, Linux serial, disk, network and Docker steps, the planted
-bugs and the TCP steps passed. The QEMU reference answers were the ones made
-earlier that day from unchanged images; they were not made again. Two older
-checks failed first and were fixed before passing: a capture file was not emptied
-before reuse (a spore bug), and a new trace case had too short a deadline. Some
-batches ran past 30 s and were made smaller. Earlier the same day, with machin
-0.148.0 and a loaded host, `flush-order`, the forced-`fdatasync` workload and the
-network `trace` each ran past the supervisor's deadline once and passed on one
-rerun: these three have little time margin. **Correction:** when this was first
-written, the `device`, `flood` and `cycles` groups had not run on the TCP build;
-they were run on it on 2026-12-01 and passed.
+The tests boot a stock Ubuntu 6.8 kernel, keep ext4 data through a reboot and a
+killed supervisor, and run a local Docker container in the guest with no network.
+**Power loss was not tested.** Multiple vCPUs and a bare-metal LLM boot were
+earlier experiments with other versions and are **not** features of this one.
 
-On 2026-12-01, with public-only blocking added, a written list of 212 commands
-passed on the final build, including 75 planted bugs and leaks and the offline
-blocking tests. Two commands failed first: a missing Docker base image (removed
-by an earlier cleanup, then rebuilt) and the Docker no-network check, which ran
-past the supervisor's deadline on a busy host. The previous build did the same in
-one of two tries, so this check has little time margin too. The QEMU reference
-answers were again the earlier ones.
+
+On 2026-12-01, with the released machin 0.150.0 in a local container on one
+laptop, a written list of 260 commands ran on the final build: every group
+above, offline blocking and DNS tests, the command-line spec checks and 88
+planted bugs and leaks. **257 passed the first time.** The other three: a race
+in a test (fixed, and every check using that file run again), a batch that did
+not fit the 30 s limit (split), and a Docker memory check that ran past its own
+12 s deadline (an older build came close too; it passed when run again). QEMU
+references were made in the same container. Some checks have little time margin.
+
+**Real network, small:** from a local container, behind an extra outer rule that
+let out only the test destinations, the guest looked up `archive.ubuntu.com`
+through `--dns` and fetched a file by name over plain HTTP, 5 of 5 unchanged; a
+name that was not listed was refused and not sent. **HTTPS was not tried.**

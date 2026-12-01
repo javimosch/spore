@@ -185,7 +185,7 @@ def refused_disk(name, path, words, flag="--disk"):
     global count
     before = open(path, "rb").read() if os.path.isfile(path) else None
     code, j, out = run(name, Prog(), path, disk_flag=flag)
-    if code != 2 or j["status"] != "bad_disk" or words not in j["detail"] or out:
+    if code != 93 or j["status"] != "bad_disk" or words not in j["detail"] or out:
         fail(name, "exit %d, want bad_disk with %r" % (code, words), j, out)
     if before is not None and open(path, "rb").read() != before:
         fail(name, "the refused file changed")

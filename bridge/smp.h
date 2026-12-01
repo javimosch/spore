@@ -61,6 +61,7 @@ static long long ks_const(const char *n) {
     C("EAGAIN", EAGAIN)
     C("cpuid.function", offsetof(struct kvm_cpuid_entry2, function))
     C("cpuid.ebx", offsetof(struct kvm_cpuid_entry2, ebx))
+    C("cpuid.ecx", offsetof(struct kvm_cpuid_entry2, ecx))
     C("cpuid.edx", offsetof(struct kvm_cpuid_entry2, edx))
 #undef C
     abort();

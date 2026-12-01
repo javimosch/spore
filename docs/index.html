@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>spore: a small Linux VM supervisor in MFL</title>
-<meta name="description" content="A learning project: a small KVM virtual machine supervisor written in MFL. No security claim.">
+<meta name="description" content="A learning project: a small KVM supervisor in MFL, with listed network reach, DNS for listed names and an agent-first command line. No security claim.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="spore: a small Linux VM supervisor in MFL">
 <meta property="og:description" content="A learning project on KVM. No security claim.">
@@ -45,22 +45,33 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <p class="pair"><code>cell</code> shares the host’s kernel. spore brings its own.</p>
 <h2>What it does today</h2>
 <div class="grid">
-<div class="card"><h3>One guest, one vCPU</h3><p>Linux with a 16550 serial console.</p></div>
-<div class="card"><h3>Virtio disk</h3><p>A block device for the guest.</p></div>
-<div class="card"><h3>Virtio network card</h3><p>By default its network ends in the supervisor: ARP, ping, a UDP echo, and a reset for TCP.</p></div>
-<div class="card"><h3>TCP to listed targets</h3><p>TCP written in MFL carries connections to destinations you list. Tested with local servers only.</p></div>
-<div class="card"><h3>Public destinations only</h3><p>An opt-in blocks private and other special addresses in spore and again in an outer script. Blocking controls tested offline. One small plain-HTTP test over the real internet, behind an extra outer rule. No DNS, no HTTPS tried, not a sandbox.</p></div>
+<div class="card"><h3>One guest, one vCPU</h3><p>x86-64 Linux with a 16550 serial console on stdin and stdout.</p></div>
+<div class="card"><h3>Virtio disk</h3><p>One block device, read-write or read-only.</p></div>
+<div class="card"><h3>Network ends in spore by default</h3><p>ARP, ping, a UDP echo and a reset for TCP. No socket is opened.</p></div>
+<div class="card"><h3>TCP to listed targets</h3><p>TCP written in MFL carries connections to the destinations you list.</p></div>
+<div class="card"><h3>Public destinations only</h3><p>Opt-in: private and other special addresses are blocked in spore, and again by an outer script in a network namespace.</p></div>
+<div class="card"><h3>Names you list</h3><p>Opt-in DNS: spore writes its own query to your resolver and its own answer to the guest, and removes inward addresses.</p></div>
+<div class="card"><h3>Made for agents</h3><p><code>spore guide</code> and <code>spore help-json</code>, semantic exit codes, one typed JSON error line. Follows the <a href="https://cli-specs.intrane.fr" style="color:var(--acc)">output and guide specs</a>.</p></div>
 </div>
+<p><strong>Limits:</strong> no DNS over TCP, IPv6, incoming connections or UDP forwarding. A DNS wildcard lets a guest send data out inside names. The jail is not a sandbox, and nothing was tested against a hostile guest.</p>
+<h2>Use it</h2>
+<pre><code>./build.sh
+./build/spore guide --human          # the manual
+./build/spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 reboot=k panic=-1' \
+    --expect-file expected.txt --report report.json
+# with listed names and public destinations only:
+#   --net on --net-public on --dns 9.9.9.9 --dns-name example.com
+# or one listed target:  --net on --tcp-allow 192.0.2.1:9000=127.0.0.1:8000</code></pre>
+<p>Success needs <code>--expect-file</code>: a reboot alone exits 98.</p>
 <h2>What was checked, and where</h2>
-<p><strong>From this repo, 2026-12-01</strong> (one disposable container, one host, machin 0.150.0): 212 listed commands passed on the final build: small guests, stock Ubuntu Linux 6.8 serial, disk, network and Docker checks, TCP and offline blocking tests, and 75 planted bugs and leaks. The QEMU references were made earlier. Some checks have little time margin on a loaded host; one needed a rerun.</p>
+<p><strong>2026-12-01</strong> (a local container on one laptop, machin 0.150.0): a written list of 260 commands on the final build, with stock Ubuntu Linux 6.8 serial, disk, network and Docker checks, offline blocking and DNS tests, command-line spec checks and 88 planted bugs and leaks. 257 passed the first time; the other three passed after fixing a test race, splitting a batch that was too long, and rerunning one check with a tight time limit.</p>
+<p><strong>Real network, small:</strong> behind an extra outer rule, the guest looked up one listed name and fetched a file over plain HTTP, 5 of 5 unchanged; an unlisted name was refused and not sent. HTTPS was not tried.</p>
 <p>No security claim and no speed result. Power loss was not tested. All steps and what they need: <code>tests/README.md</code>.</p>
 <h2>Build and test</h2>
 <p>Linux x86-64, <code>machin</code> 0.150.0 or later, a C compiler, <code>as</code>, <code>ld</code>, <code>objcopy</code>, <code>nm</code>, Python 3. The tests need <code>/dev/kvm</code>: run them in a disposable environment.</p>
 <pre><code>./build.sh
 tests/test.py build frames    # 69 cases
-tests/test.py build device    # 40 cases
-tests/test.py build flood
-tests/test.py build cycles</code></pre>
+tests/cli/spec.py build static</code></pre>
 <footer><a href="https://github.com/javimosch/spore" style="color:var(--acc)">Source on GitHub</a>. MIT license. MFL is the language of <a href="https://github.com/javimosch/machin" style="color:var(--acc)">machin</a>.</footer>
 </main>
 </body>

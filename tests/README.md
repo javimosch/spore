@@ -4,8 +4,8 @@ The one entry point. There is **no run-everything command**: each line below is
 one step, run on its own under a hard 30 s limit (`timeout -s KILL 30 ...`).
 Stop at the first failure and read it. Run one step at a time.
 
-**Where:** a disposable Ubuntu 24.04 x86-64 environment with `/dev/kvm`, as
-root. Never on a machine you care about. Set `MACHIN` if `machin` is not on the
+**Where:** a disposable Ubuntu 24.04 x86-64 environment (a container works) with
+`/dev/kvm`, as root. Never on a machine you care about. Set `MACHIN` if `machin` is not on the
 path. `B` is the build directory, `W` a work directory outside the repo.
 
 **What they show:** behaviour of these checks on one host. No speed result and no
@@ -131,6 +131,25 @@ jail alone and, without it, the control.
     # the same four with `raw` (destinations a Linux guest will not send to)
     # then, with B: again exceptions "port25 1" "port25 2" closed privilege trace round
     tests/mutants.py block W/tcp 0 3        # 13 bugs; run 6 onwards one at a time
+
+### Command line (cli-output-spec, cli-guide-spec)
+
+    cli-spec-conformance check B/spore --specs output,guide   # github.com/javimosch/cli-spec-conformance
+    tests/cli/spec.py B static      # every parsed flag and exit code is documented
+    tests/cli/spec.py B errors      # needs KVM: 21 failures, success, guide examples
+    tests/cli/spec.py B guide       # schema keys, --human, no network, README and page
+    tests/linux/hv.py W/net B       # the guest knows it is a VM (flag, KVM clock, year)
+    tests/mutants.py hv W/net       # the same without the CPUID bit: must fail
+
+### DNS (`--dns`)
+
+    tests/dns/parser.py table       # src/dns.src itself, --safe; then: damage (40,000 messages)
+    N="tests/dns/net.py W/tcp B"    # offline network namespaces, test resolver; needs root and KVM
+    $N gate                         # then: resolve linux-nothing small-nothing own-bytes
+    $N hostile 1                    # then 2, 3
+    # then: inward inward-connect private bounds sequential jailed-udp trace round
+    tests/mutants.py dns-stray W/tcp both     # the jail against stray UDP; then: none (control)
+    tests/mutants.py dns W/tcp 0 1  # 12 bugs, one at a time
 
 ### TCP (`--tcp-allow`)
 

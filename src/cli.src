@@ -1,0 +1,411 @@
+// The command line: cli-output-spec and cli-guide-spec (cli-specs.intrane.fr).
+// help, help-json and guide are written from the same tables below, and
+// tests/cli/spec.py checks them against the parser in main.src.
+
+func version() (v) { v = "0.1.0-dev" }
+
+// "flag|value|group|what it does"; value "" means the flag takes none
+func options() (t) {
+    t = []string{}
+    t = append(t, "--report|FILE|run|required for a run: where the JSON report is written")
+    t = append(t, "--initrd|FILE|run|initramfs")
+    t = append(t, "--cmdline|TEXT|run|guest kernel command line")
+    t = append(t, "--ram-mib|N|run|guest memory, 32 to 3072 (default 512)")
+    t = append(t, "--timeout-ms|N|run|deadline for one run, 1 to 600000 (default 25000)")
+    t = append(t, "--max-output|N|run|serial output limit in bytes, up to 67108864 (default 8388608)")
+    t = append(t, "--expect-file|FILE|run|needed for success: serial lines that must appear, in order, before the guest reboots")
+    t = append(t, "--repeat|N|run|boot N times in one process, 1 to 1000, and report resource growth")
+    t = append(t, "--device|PATH|run|KVM device (default /dev/kvm)")
+    t = append(t, "--disk|FILE|disk|virtio disk, read and write, locked")
+    t = append(t, "--disk-ro|FILE|disk|virtio disk, read only")
+    t = append(t, "--net|on|network|virtio network card; alone it reaches nothing outside spore")
+    t = append(t, "--pcap|FILE|network|write every frame to a capture file")
+    t = append(t, "--tcp-allow|GUESTIP:PORT=HOSTIP:PORT|network|carry TCP to one listed target, numbers only; repeatable")
+    t = append(t, "--tcp-connect-ms|N|network|host connect time limit, 1 to 20000 (default 3000)")
+    t = append(t, "--net-public|on|network|also allow TCP to any public IPv4 address")
+    t = append(t, "--net-port25|on or off|network|with --net-public: open port 25 (default off)")
+    t = append(t, "--tcp-deny|A.B.C.D/N|network|with --net-public: block this range too; repeatable")
+    t = append(t, "--dns|IP|network|answer the guest's lookups at 10.77.0.1 through this resolver, port 53")
+    t = append(t, "--dns-name|NAME or *.NAME|network|a name that may be looked up; repeatable; none means none")
+    t = append(t, "--dns-max|N|network|queries sent to the resolver per run (default 1000)")
+    t = append(t, "--tcp-lose|RULES|test|drop chosen TCP frames, for tests")
+    t = append(t, "--tcp-test-iss|N|test|fix the TCP initial sequence number, for tests only")
+    t = append(t, "--json||global|accepted everywhere; machine output is already JSON")
+    t = append(t, "--yes||global|accepted; spore never prompts (also -y)")
+    t = append(t, "--no-interactive||global|accepted; spore never prompts")
+    t = append(t, "--human||guide|with guide: markdown instead of JSON")
+    t = append(t, "--help||global|the same as the help command (also -h)")
+    t = append(t, "--help-json||global|the same as the help-json command")
+    t = append(t, "--version||global|the same as the version command")
+}
+
+// "exit code|error type|recoverable|report status|meaning|suggestion"
+func exits() (t) {
+    t = []string{}
+    t = append(t, "80|invalid_argument|false|usage|unknown command or option, or a bad value|spore help-json")
+    t = append(t, "82|missing_argument|false|missing_argument|something required is missing|spore help-json")
+    t = append(t, "86|report_unwritable|false|report_unwritable|the report file cannot be written|give --report a writable path")
+    t = append(t, "91|bad_memory|false|bad_memory|the guest touched memory it does not have|read the report's detail and the guest's console")
+    t = append(t, "92|bad_image|false|bad_image|kernel or initramfs missing or not usable|check the bzImage and --initrd paths")
+    t = append(t, "93|bad_disk|false|bad_disk|the disk file cannot be used|check the --disk file: regular, not in use, readable")
+    t = append(t, "94|setup_error|false|setup_error|KVM or the virtual machine cannot be set up|check that /dev/kvm exists and you may open it")
+    t = append(t, "95|bad_device_use|false|bad_device_use|the guest used a virtio device wrongly|read the report's detail")
+    t = append(t, "96|output_limit|false|output_limit|the guest wrote more than --max-output|raise --max-output")
+    t = append(t, "97|guest_panic|false|guest_panic|the guest kernel reported a panic or bug|read the guest's console")
+    t = append(t, "98|guest_error|false|guest_error|the guest ended without the expected lines|read the report's detail and the guest's console")
+    t = append(t, "99|guest_shutdown|false|shutdown|the guest shut down in a way spore does not treat as success|read the guest's console")
+    t = append(t, "105|timeout|true|timeout|the run passed its deadline|raise --timeout-ms, or read the guest's console")
+    t = append(t, "110|internal_error|false|internal|an error spore has no name for|report it with the report file")
+    t = append(t, "111|run_error|false|run_error|running the virtual CPU or a device failed|report it with the report file")
+    t = append(t, "112|unstable|false|unstable|runs of --repeat did not agree|read the report's detail")
+    t = append(t, "113|stuck_vcpu|false|stuck_vcpu|the virtual CPU thread did not stop|report it with the report file")
+    t = append(t, "114|stuck_socket|false|stuck_socket|a socket goroutine did not stop|report it with the report file")
+    t = append(t, "115|unknown_exit|false|unknown_exit|KVM stopped for a reason spore does not handle|report it with the report file")
+}
+
+// the row of exits() for a report status (and message); "internal" if none
+func exit_row(status, detail) (row) {
+    want := status
+    if status == "usage" && has_prefix(detail, "missing") { want = "missing_argument" }
+    row = []string{}
+    other := []string{}
+    for _, line := range exits() {
+        f := split(line, "|")
+        if f[3] == want { row = f }
+        if f[3] == "internal" { other = f }
+    }
+    if len(row) == 0 { row = other }
+}
+
+func exit_code(status, detail) (c) {
+    c = 0
+    if status == "ok" { return }
+    row := exit_row(status, detail)
+    c = parse_int(row[0])
+}
+
+// the typed error: one JSON line on stderr (written by hand: "type" is a word
+// MFL keeps for itself, so it cannot be a field name)
+func error_line(status, detail) (s) {
+    row := exit_row(status, detail)
+    tips := []string{}
+    tips = append(tips, row[5])
+    if row[1] == "invalid_argument" || row[1] == "missing_argument" { tips = append(tips, "spore guide") }
+    e := []string{}
+    e = append(e, jpair("code", row[0]))
+    e = append(e, jpair("type", jq(row[1])))
+    e = append(e, jpair("message", jq(detail)))
+    e = append(e, jpair("recoverable", row[2]))
+    e = append(e, jpair("suggestions", jlist(tips)))
+    p := []string{}
+    p = append(p, jpair("ok", "false"))
+    p = append(p, jpair("error", jobject(e)))
+    s = jobject(p)
+}
+
+func fail_usage(detail) {
+    eprintln(error_line("usage", detail))
+    exit(exit_code("usage", detail))
+}
+
+// ---- JSON by hand: names such as "help-json" cannot be MFL field names ------
+func jq(s) (q) { q = json(s) }
+func jlist(items) (q) {
+    parts := []string{}
+    for _, s := range items { parts = append(parts, jq(s)) }
+    q = "[" + join(parts, ",") + "]"
+}
+func jpair(k, raw) (q) { q = jq(k) + ":" + raw }
+func jobject(pairs) (q) { q = "{" + join(pairs, ",") + "}" }
+// "key|text" lines as an object of strings
+func jmap(lines) (q) {
+    pairs := []string{}
+    for _, line := range lines {
+        f := split(line, "|")
+        pairs = append(pairs, jpair(f[0], jq(f[1])))
+    }
+    q = jobject(pairs)
+}
+
+func usage_of(f) (s) {
+    s = f[0]
+    if f[1] != "" { s = s + " " + f[1] }
+}
+
+func flags_in(group) (list) {
+    list = []string{}
+    for _, line := range options() {
+        f := split(line, "|")
+        if f[2] == group { list = append(list, usage_of(f)) }
+    }
+}
+
+func run_flags() (list) {
+    list = []string{}
+    for _, line := range options() {
+        f := split(line, "|")
+        if f[2] == "run" || f[2] == "disk" || f[2] == "network" || f[2] == "test" { list = append(list, usage_of(f)) }
+    }
+}
+
+func command_entry(args, flags) (q) {
+    p := []string{}
+    p = append(p, jpair("args", jlist(args)))
+    p = append(p, jpair("flags", jlist(flags)))
+    p = append(p, jpair("auth", "false"))
+    q = jobject(p)
+}
+
+func help_json() (q) {
+    one := []string{}
+    one = append(one, "bzImage")
+    none := []string{}
+    human := flags_in("guide")
+    c := []string{}
+    c = append(c, jpair("run", command_entry(one, run_flags())))
+    c = append(c, jpair("guide", command_entry(none, human)))
+    c = append(c, jpair("help-json", command_entry(none, none)))
+    c = append(c, jpair("help", command_entry(none, none)))
+    c = append(c, jpair("version", command_entry(none, none)))
+    codes := []string{}
+    codes = append(codes, jpair("0", jq("success")))
+    for _, line := range exits() {
+        f := split(line, "|")
+        codes = append(codes, jpair(f[0], jq(f[1] + ": " + f[4])))
+    }
+    p := []string{}
+    p = append(p, jpair("ok", "true"))
+    p = append(p, jpair("version", jq(version())))
+    p = append(p, jpair("output", jq("json")))
+    p = append(p, jpair("usage", jq("spore <bzImage> --report FILE [flags]  (the run command: a kernel path in the first place)")))
+    p = append(p, jpair("commands", jobject(c)))
+    p = append(p, jpair("global_flags", jlist(flags_in("global"))))
+    p = append(p, jpair("exit_codes", jobject(codes)))
+    p = append(p, jpair("env", "[]"))
+    p = append(p, jpair("see_also", jlist(split("spore guide|spore guide --human", "|"))))
+    q = jobject(p)
+}
+
+// ---- the guide -------------------------------------------------------------
+func guide_what() (s) { s = "spore: a small Linux KVM virtual machine supervisor written in MFL (a learning project, not a security boundary)" }
+func guide_one_liner() (s) { s = "spore boots a Linux bzImage in its own virtual machine with a serial console, an optional virtio disk and an optional virtio network card whose reach you list; the guest's console is spore's stdin and stdout, and the outcome is a JSON report plus a semantic exit code." }
+
+func guide_model() (t) {
+    t = []string{}
+    t = append(t, "process|one process, one virtual machine, one virtual CPU; it ends when the guest does or at the deadline")
+    t = append(t, "streams|stdin goes to the guest's serial port and the guest's serial output is stdout, byte for byte; stderr carries only the one typed error line")
+    t = append(t, "report|JSON written to --report: ok, version, exit_code, status, detail and counters")
+    t = append(t, "success|exit 0 needs --expect-file: every listed line appeared, in order, and then the guest asked to reboot. Without it a reboot ends as guest_error (98), because a reboot alone proves nothing")
+    t = append(t, "network_default|with only --net on, spore answers ARP, ping and a UDP echo, resets TCP, and opens no socket")
+    t = append(t, "network_reach|TCP leaves only to --tcp-allow targets and, with --net-public, public IPv4 addresses; names resolve only with --dns and --dns-name")
+    t = append(t, "outer_block|tools/jail.sh (not part of the binary) blocks the same destinations again with nftables in a network namespace you made")
+}
+
+func guide_loop() (t) {
+    t = []string{}
+    t = append(t, "get a bzImage with virtio-mmio and a serial console built in, and an initramfs")
+    t = append(t, "write the lines that prove success to a file; use lines the guest cannot print by accident")
+    t = append(t, "run: spore BZIMAGE --initrd FILE --cmdline 'console=ttyS0 reboot=k panic=-1' --expect-file expected.txt --report report.json")
+    t = append(t, "send the guest commands on stdin and read its console on stdout")
+    t = append(t, "end the guest with 'reboot -f'")
+    t = append(t, "branch on the exit status; on failure read the error line on stderr, then the report's status and detail")
+}
+
+func guide_concepts() (t) {
+    t = []string{}
+    t = append(t, "expected_lines|--expect-file: lines that must appear on the console in order; how a caller tells real success from a bare reboot")
+    t = append(t, "listed_target|--tcp-allow maps an address the guest uses to one host address and port; it is the only way to a blocked destination")
+    t = append(t, "public|with --net-public, every IPv4 address outside the special ranges, the host's own addresses and --tcp-deny; port 25 stays closed unless --net-port25 on")
+    t = append(t, "dns|the guest's resolv.conf names 10.77.0.1; spore writes its own query for a listed name, type A; AAAA gets an empty answer; addresses the public policy would block are removed from answers")
+    t = append(t, "exit_status|0 success; 80-89 fix the arguments; 91-99 the guest or a resource failed, do not just retry; 105 deadline, may retry; 110-119 a spore fault, report it")
+}
+
+func guide_examples() (t) {
+    // "goal|command|command..."; each command is checked by tests/cli/spec.py
+    t = []string{}
+    t = append(t, "boot a kernel with an initramfs and no devices|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --expect-file expected.txt --report report.json")
+    t = append(t, "boot with a disk|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --disk disk.img --expect-file expected.txt --report report.json")
+    t = append(t, "carry TCP to one local server|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --tcp-allow 192.0.2.1:9000=127.0.0.1:8000 --expect-file expected.txt --report report.json")
+    t = append(t, "public destinations only, with one name that resolves|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --net-public on --dns 9.9.9.9 --dns-name example.com --expect-file expected.txt --report report.json")
+}
+
+func guide_gotchas() (t) {
+    t = []string{}
+    t = append(t, "A run without --expect-file never exits 0.")
+    t = append(t, "No security claim: spore is not a proven isolation boundary, runs as the user who starts it, and was not tested against a hostile guest.")
+    t = append(t, "--report is required: nothing about the run goes to stderr but the error line.")
+    t = append(t, "stdout is the guest's bytes unchanged, so it can hold escape codes the guest wrote; spore adds none.")
+    t = append(t, "The deadline defaults to 25 s and covers the boot.")
+    t = append(t, "--net-public cannot see a router's public address or a VPN on public ranges: add them with --tcp-deny, and use tools/jail.sh for a second block.")
+    t = append(t, "--dns with a wildcard lets the guest send data out inside names. The resolver and the domain's name server see every lookup.")
+    t = append(t, "No DNS over TCP, no IPv6, no incoming connections, no UDP forwarding; out of order TCP data is dropped, so recovery under loss is slow.")
+    t = append(t, "SIGKILL of spore was tested for disk safety; power loss was not.")
+    t = append(t, "One virtual CPU. x86-64 Linux with KVM only.")
+}
+
+func guide_commands() (q) {
+    p := []string{}
+    run := []string{}
+    run = append(run, "spore <bzImage> --report FILE [flags]")
+    for _, line := range options() {
+        f := split(line, "|")
+        if f[2] == "run" || f[2] == "disk" || f[2] == "network" { run = append(run, usage_of(f) + "  # " + f[3]) }
+    }
+    test := []string{}
+    other := []string{}
+    for _, line := range options() {
+        f := split(line, "|")
+        if f[2] == "test" { test = append(test, usage_of(f) + "  # " + f[3]) }
+        if f[2] == "global" { other = append(other, usage_of(f) + "  # " + f[3]) }
+    }
+    info := split("spore guide [--human]|spore help-json|spore help|spore version [--json]", "|")
+    p = append(p, jpair("run", jlist(run)))
+    p = append(p, jpair("about", jlist(info)))
+    p = append(p, jpair("global_flags", jlist(other)))
+    p = append(p, jpair("for_tests", jlist(test)))
+    q = jobject(p)
+}
+
+func guide_json() (q) {
+    p := []string{}
+    p = append(p, jpair("ok", "true"))
+    p = append(p, jpair("spore", jq(guide_what())))
+    p = append(p, jpair("one_liner", jq(guide_one_liner())))
+    p = append(p, jpair("model", jmap(guide_model())))
+    p = append(p, jpair("loop", jlist(guide_loop())))
+    p = append(p, jpair("concepts", jmap(guide_concepts())))
+    p = append(p, jpair("commands", guide_commands()))
+    ex := []string{}
+    for _, line := range guide_examples() {
+        f := split(line, "|")
+        steps := []string{}
+        i := 1
+        for i < len(f) {
+            steps = append(steps, f[i])
+            i = i + 1
+        }
+        one := []string{}
+        one = append(one, jpair("goal", jq(f[0])))
+        one = append(one, jpair("do", jlist(steps)))
+        ex = append(ex, jobject(one))
+    }
+    p = append(p, jpair("examples", "[" + join(ex, ",") + "]"))
+    p = append(p, jpair("gotchas", jlist(guide_gotchas())))
+    p = append(p, jpair("version", jq(version())))
+    p = append(p, jpair("see_also", jlist(split("spore help-json|spore version --json", "|"))))
+    q = jobject(p)
+}
+
+func md_pairs(title, lines) {
+    println("")
+    println("## " + title)
+    println("")
+    for _, line := range lines {
+        f := split(line, "|")
+        println("- **" + f[0] + "**: " + f[1])
+    }
+}
+
+func guide_human() {
+    println("# " + guide_what())
+    println("")
+    println(guide_one_liner())
+    println("")
+    println("Version " + version())
+    md_pairs("Model", guide_model())
+    println("")
+    println("## Loop")
+    println("")
+    for i, step := range guide_loop() { println(str(i + 1) + ". " + step) }
+    md_pairs("Concepts", guide_concepts())
+    println("")
+    println("## Commands")
+    println("")
+    println("    spore <bzImage> --report FILE [flags]")
+    for _, line := range split("spore guide [--human]|spore help-json|spore help|spore version [--json]", "|") { println("    " + line) }
+    for _, line := range options() {
+        f := split(line, "|")
+        println("- `" + usage_of(f) + "` (" + f[2] + "): " + f[3])
+    }
+    println("")
+    println("## Examples")
+    for _, line := range guide_examples() {
+        f := split(line, "|")
+        println("")
+        println(f[0] + ":")
+        println("")
+        i := 1
+        for i < len(f) {
+            println("    " + f[i])
+            i = i + 1
+        }
+    }
+    println("")
+    println("## Gotchas")
+    println("")
+    for _, g := range guide_gotchas() { println("- " + g) }
+    println("")
+    println("## Exit status")
+    println("")
+    println("- 0: success")
+    for _, line := range exits() {
+        f := split(line, "|")
+        println("- " + f[0] + " `" + f[1] + "`: " + f[4])
+    }
+    println("")
+    println("See also: spore help-json")
+}
+
+func help_text() {
+    println("spore " + version() + ": a small Linux KVM supervisor (learning project, no security claim)")
+    println("")
+    println("usage:")
+    println("  spore <bzImage> --report FILE [flags]   boot a guest; its console is stdin/stdout")
+    println("  spore guide [--human]                   the manual: model, loop, examples, gotchas")
+    println("  spore help-json                         commands, flags and exit codes as JSON")
+    println("  spore help | spore version [--json]")
+    println("")
+    println("flags:")
+    for _, line := range options() {
+        f := split(line, "|")
+        println("  " + usage_of(f) + "  " + f[3])
+    }
+}
+
+type VersionLine struct { ok bool  name string  version string }
+
+// flags with no value, accepted anywhere
+func is_switch(s) (yes) { yes = s == "--json" || s == "--yes" || s == "-y" || s == "--no-interactive" }
+
+// guide, help-json, help and version. Returns only if a[1] is none of them.
+func about_command(a) {
+    if len(a) < 2 { fail_usage("missing a kernel path or a command: guide, help-json, help or version") }
+    name := a[1]
+    if name == "help" || name == "--help" || name == "-h" { name = "help" }
+    else if name == "help-json" || name == "--help-json" { name = "help-json" }
+    else if name == "version" || name == "--version" { name = "version" }
+    else if name != "guide" {
+        if has_prefix(name, "-") { fail_usage("unknown command " + name) }
+        return
+    }
+    human := false
+    as_json := false
+    i := 2
+    for i < len(a) {
+        if a[i] == "--human" && name == "guide" { human = true }
+        else if a[i] == "--json" { as_json = true }
+        else if is_switch(a[i]) == false { fail_usage(name + " takes no argument " + a[i]) }
+        i = i + 1
+    }
+    if name == "guide" {
+        if human { guide_human() }
+        else { println(guide_json()) }
+    } else if name == "help-json" { println(help_json()) }
+    else if name == "help" {
+        if as_json { println(help_json()) }
+        else { help_text() }
+    } else if as_json { println(json(VersionLine{ok: true, name: "spore", version: version()})) }
+    else { println("spore " + version()) }
+    flush()
+    exit(0)
+}

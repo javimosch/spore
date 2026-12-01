@@ -328,14 +328,14 @@ def privilege(net, work, build, layers):
         sys.exit("FAIL privilege: the rules could be changed: %d %r" % (r.returncode, r.stderr))
     print("ok privilege: started with no CAP_NET_ADMIN; changing the rules fails (Operation not permitted)")
     base = [build + "/spore", work + "/vmlinuz", "--initrd", work + "/initramfs.gz", "--report"]
-    def refused(name, argv, words, report):
+    def refused(name, argv, words, report, want=80):
         r = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
         text = r.stderr + (open(report).read() if os.path.exists(report) else "")
-        if r.returncode != 2 or words not in text:
+        if r.returncode != want or words not in text:
             sys.exit("FAIL %s: exit %d %r" % (name, r.returncode, text[-300:]))
         if os.path.exists(report) and json.load(open(report))["net_from_guest"]:
             sys.exit("FAIL %s: a guest ran" % name)
-        print("ok %s: exit 2, no guest: %s" % (name, words))
+        print("ok %s: exit %d, no guest: %s" % (name, want, words))
     rp = net.d + "/r1.json"
     broken = net.d + "/tools"
     shutil.copytree(root + "/tools", broken)
@@ -343,11 +343,11 @@ def privilege(net, work, build, layers):
     open(broken + "/jail.nft", "w").write(s)
     # a fresh namespace state: the failed load must leave nothing and start nothing
     net.inside(net.jail, "nft", "delete", "table", "inet", "spore_jail")
-    refused("broken rules file", wrap(net, "both", tools=broken) + base + [rp, "--net", "on", "--net-public", "on"], "spore is not started", rp)
+    refused("broken rules file", wrap(net, "both", tools=broken) + base + [rp, "--net", "on", "--net-public", "on"], "spore is not started", rp, 94)
     if os.path.exists(rp) or net.counters() is not None:
         sys.exit("FAIL broken rules: spore ran, or part of the rules was installed")
     rp = net.d + "/r2.json"
-    refused("no local address list", ["unshare", "-n"] + base + [rp, "--net", "on", "--net-public", "on"], "cannot be read", rp)
+    refused("no local address list", ["unshare", "-n"] + base + [rp, "--net", "on", "--net-public", "on"], "cannot be read", rp, 94)
     for i, bad in enumerate(["10.0.0.1/8", "10.0.0.0", "10.0.0.0/33", "010.0.0.0/8", "10.0.0.0/08", "example.org/32", "::1/128"]):
         rp = net.d + "/r3-%d.json" % i
         refused("bad --tcp-deny " + bad, base + [rp, "--net", "on", "--net-public", "on", "--tcp-deny", bad], "--tcp-deny takes", rp)

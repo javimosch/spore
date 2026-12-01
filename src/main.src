@@ -1,39 +1,36 @@
-// spore <bzImage> --report FILE [--net on [--pcap F]] [--disk F | --disk-ro F] [--initrd F] [--cmdline S] [--ram-mib N]
-//       [--net-public on [--net-port25 on|off] [--tcp-deny CIDR]...]
-//       [--dns IP [--dns-name NAME|*.NAME]... [--dns-max N]]
-//       [--expect-file F] [--timeout-ms N] [--max-output N] [--repeat N] [--device P]
-// The guest's serial port is this process's stdin and stdout; the JSON report
-// goes to --report. The exit code names the outcome.
-type Report struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  runs int  fd_growth int  kvm_maps int  vm_growth_kib int  thread_growth int  lock_growth int  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string }
-
-func exit_code(status) (c) {
-    c = 20
-    if status == "ok" { c = 0 }
-    if status == "usage" || status == "bad_image" || status == "bad_disk" { c = 2 }
-    if status == "bad_device_use" { c = 22 }
-    if status == "timeout" { c = 10 }
-    if status == "output_limit" { c = 11 }
-    if status == "shutdown" { c = 12 }
-    if status == "bad_memory" { c = 13 }
-    if status == "run_error" { c = 15 }
-    if status == "unknown_exit" { c = 16 }
-    if status == "guest_error" { c = 17 }
-    if status == "unstable" { c = 18 }
-    if status == "guest_panic" { c = 19 }
-    if status == "stuck_vcpu" { c = 21 }
-}
+// spore <bzImage> --report FILE [flags]; also guide, help-json, help, version
+// (cli.src, which holds the table of every flag). The guest's serial port is
+// this process's stdin and stdout; the JSON report goes to --report; a failure
+// also writes one typed error line to stderr. The exit status names the outcome.
+type Report struct { ok bool  version string  exit_code int  status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  runs int  fd_growth int  kvm_maps int  vm_growth_kib int  thread_growth int  lock_growth int  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string }
 
 func report(r, runs, fds, maps, growth, tasks) (rep) {
-    rep = Report{status: r.status, detail: r.detail, matched: r.matched, expected: r.expected, output_bytes: r.output_bytes, unknown_ports: r.unknown_ports, keyboard_commands: r.keyboard_commands, irq_raises: r.irq_raises, runs: runs, fd_growth: fds, kvm_maps: maps, vm_growth_kib: growth, thread_growth: tasks, lock_growth: 0, disk_reads: r.disk_reads, disk_writes: r.disk_writes, disk_flushes: r.disk_flushes, disk_io_errors: r.disk_io_errors, disk_refused: r.disk_refused, disk_bad_access: r.disk_bad_access, disk_irqs: r.disk_irqs, net_from_guest: r.net_from_guest, net_to_guest: r.net_to_guest, net_queue_peak: r.net_queue_peak, net_drops: r.net_drops, net_bad_access: r.net_bad_access, net_irqs: r.net_irqs, run_growth_kib: r.run_growth_kib, tcp_connections: r.tcp_connections, tcp_resets: r.tcp_resets, tcp_lost_frames: r.tcp_lost_frames, dns: r.dns}
+    rep = Report{ok: false, version: version(), exit_code: 0, status: r.status, detail: r.detail, matched: r.matched, expected: r.expected, output_bytes: r.output_bytes, unknown_ports: r.unknown_ports, keyboard_commands: r.keyboard_commands, irq_raises: r.irq_raises, runs: runs, fd_growth: fds, kvm_maps: maps, vm_growth_kib: growth, thread_growth: tasks, lock_growth: 0, disk_reads: r.disk_reads, disk_writes: r.disk_writes, disk_flushes: r.disk_flushes, disk_io_errors: r.disk_io_errors, disk_refused: r.disk_refused, disk_bad_access: r.disk_bad_access, disk_irqs: r.disk_irqs, net_from_guest: r.net_from_guest, net_to_guest: r.net_to_guest, net_queue_peak: r.net_queue_peak, net_drops: r.net_drops, net_bad_access: r.net_bad_access, net_irqs: r.net_irqs, run_growth_kib: r.run_growth_kib, tcp_connections: r.tcp_connections, tcp_resets: r.tcp_resets, tcp_lost_frames: r.tcp_lost_frames, dns: r.dns}
 }
 
-func finish(path, rep) {
-    if path == "" { eprintln(json(rep)) }
-    else { _ := write_file(path, json(rep) + "\n") }
-    exit(exit_code(rep.status))
+func finish(path, r) {
+    rep := r
+    rep.ok = rep.status == "ok"
+    rep.exit_code = exit_code(rep.status, rep.detail)
+    if path != "" {
+        if write_file(path, json(rep) + "\n") < 0 && rep.exit_code == 0 {
+            rep.status = "report_unwritable"
+            rep.detail = "cannot write the report to " + path
+            rep.exit_code = exit_code(rep.status, rep.detail)
+        }
+    }
+    if rep.exit_code != 0 { eprintln(error_line(rep.status, rep.detail)) }
+    exit(rep.exit_code)
 }
 
 func refuse(path, status, msg) { finish(path, report(blank(status, msg), 0, 0, 0, 0, 0)) }
+
+func known_flag(s) (yes) {
+    yes = false
+    for _, line := range options() {
+        if split(line, "|")[0] == s { yes = true }
+    }
+}
 
 func parse_port(s) (port) {
     port = parse_int(s)
@@ -133,14 +130,44 @@ func vm_size_kib() (n) {
 }
 
 func main() {
-    a := args()
+    // switches may come first too
+    given := []string{}
+    for _, s := range args() {
+        if len(given) == 1 && is_switch(s) { continue }
+        given = append(given, s)
+    }
+    about_command(given)
+    // switches take no value; what is left is the kernel and flag-value pairs
+    a := []string{}
+    place := 0
+    for _, s := range given {
+        if is_switch(s) && (place == 0 || place == 2) { continue }
+        a = append(a, s)
+        if len(a) >= 3 {
+            place = 1
+            if (len(a) & 1) == 0 { place = 2 }
+        } else if len(a) == 2 { place = 2 }
+    }
     out := ""
     k := 2
     for k + 1 < len(a) {
         if a[k] == "--report" { out = a[k + 1] }
         k = k + 2
     }
-    if len(a) < 2 { refuse(out, "usage", "usage: lxsup <bzImage> --report FILE [options]") }
+    // a lone word that is no file is a mistyped command
+    if len(a) == 2 {
+        kind, _, _ := stat(a[1])
+        if kind != 1 { fail_usage("unknown command or no such kernel file: " + a[1]) }
+    }
+    if out == "" {
+        // every flag still has to be understood; then say what is missing
+        j := 2
+        for j < len(a) {
+            if known_flag(a[j]) == false { fail_usage("unknown option " + a[j]) }
+            j = j + 2
+        }
+        fail_usage("missing --report FILE")
+    }
     cfg := Config{device: "/dev/kvm", image: read_file_bytes(a[1]), initrd: "", initrd_size: 0, cmdline: "", ram: 536870912, timeout_ms: 25000, max_output: 8388608, expect: []string{}, disk: "", disk_ro: 0, net: 0, pcap: "", allow: 0, lose: 0, iss: -1, socks: new_socks([]string{}, []int{}, 0), resolver: new_resolver("", []string{}, 0)}
     repeat := 1
     allowed := []string{}
@@ -223,7 +250,11 @@ func main() {
             open25 := 0
             if port25 == 1 { open25 = 1 }
             why := pol_build(table, open25, denied, read_file("/proc/net/fib_trie"))
-            if why != "" { refuse(out, "usage", why) }
+            if why != "" {
+                class := "usage"
+                if contains(why, "fib_trie") { class = "setup_error" }
+                refuse(out, class, why)
+            }
         }
         if resolver != "" {
             poke_u64(table, pol_size(), 1)

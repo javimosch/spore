@@ -3,6 +3,7 @@
 named case.
 usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py tcp-linux WORK FIRST LAST
+       mutants.py hv WORK                  (WORK: network work directory)
        mutants.py dns WORK FIRST LAST
        mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
@@ -255,6 +256,19 @@ def dns_stray(work, layers):
         print((r.stdout + r.stderr).strip().splitlines()[-1][:300])
         sys.exit(r.returncode)
 
+# without CPUID's hypervisor bit the guest must be seen not to know it is a VM
+HV = ("vmm.src", '            if leaf == 1 { poke_u32(e, ks_const("cpuid.ecx"), peek_u32(e, ks_const("cpuid.ecx")) | 0x80000000) }\n', "")
+def hv_bug(work):
+    with tempfile.TemporaryDirectory() as d:
+        t = copy_with(d, *HV)
+        r = subprocess.run([sys.executable, "-B", "tests/linux/hv.py", os.path.abspath(work), d + "/out"], cwd=t, capture_output=True, text=True, timeout=24)
+        text = " ".join((r.stdout + r.stderr).split())
+        ok = r.returncode != 0 and "FAIL hv:" in text
+        print("%-7s hypervisor bit not set: %s" % ("caught" if ok else "MISSED", text[:230]))
+        sys.exit(0 if ok else 1)
+
+if sys.argv[1] == "hv":
+    hv_bug(sys.argv[2])
 if sys.argv[1] == "dns":
     dns_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
 if sys.argv[1] == "dns-stray":

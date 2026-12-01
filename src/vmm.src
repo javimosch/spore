@@ -179,6 +179,9 @@ func set_cpuid(v) (err) {
             e := c + kl_const("cpuid.head") + i * kl_const("cpuid.entry")
             leaf := peek_u32(e, ks_const("cpuid.function"))
             if leaf == 1 { poke_u32(e, ks_const("cpuid.ebx"), peek_u32(e, ks_const("cpuid.ebx")) & 0x00ffffff) }
+            // "this is a virtual machine": without it, on some hosts the guest
+            // finds no KVM clock (its year is 1970) and probes hardware it lacks
+            if leaf == 1 { poke_u32(e, ks_const("cpuid.ecx"), peek_u32(e, ks_const("cpuid.ecx")) | 0x80000000) }
             if leaf == 0xb { poke_u32(e, ks_const("cpuid.edx"), 0) }
             i = i + 1
         }

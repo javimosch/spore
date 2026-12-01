@@ -79,6 +79,11 @@ def main():
         srv = Server(d)
         try:
             want = [reference(work + "/tcpc", srv.port, p) for p in plans]
+            # the server writes its record after the client has finished: wait for
+            # them all, or one is counted as spore's
+            until = time.time() + 3
+            while len(srv.records()) < len(plans) and time.time() < until:
+                time.sleep(0.05)
             before = len(srv.records())
             rep, answers = guest(work, build, srv.port, ["tcpc %s 9000 %s" % (GUEST_VIEW, p) for p in plans], extra=extra)
             time.sleep(0.3)
