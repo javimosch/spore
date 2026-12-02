@@ -67,6 +67,15 @@ Only TCP leaves that namespace, plus UDP to the `--dns` address on port 53. Its
 exceptions are separate from spore's, and it blocks the addresses of the
 namespace it is run from. It does **not** connect the namespace to anything.
 
+**HTTPS** needs nothing special from spore: TLS runs end to end between the guest
+program and the server, and spore carries the bytes without seeing inside. The
+guest needs a client that **checks certificates**, a list of trusted authorities
+and the right time (it has it: KVM clock). **busybox `wget` does not check
+certificates.** The tests use Ubuntu's `curl` 8.5.0 and CA list, copied into a
+test guest. One limit found there, in `curl` itself and the same with no spore:
+an HTTP/1.1 reply with **no stated length** that is cut off without TLS's closing
+message is reported as success. Replies with a length or in chunks fail.
+
 **Limits.** spore cannot know a router's public address or a VPN that uses
 public ranges: add them with `--tcp-deny` (and `--deny`). Addresses added while
 it runs are not seen. No DNS over TCP, no IPv6, no incoming connections, no UDP
@@ -144,4 +153,16 @@ references were made in the same container. Some checks have little time margin.
 **Real network, small:** from a local container, behind an extra outer rule that
 let out only the test destinations, the guest looked up `archive.ubuntu.com`
 through `--dns` and fetched a file by name over plain HTTP, 5 of 5 unchanged; a
-name that was not listed was refused and not sent. **HTTPS was not tried.**
+name that was not listed was refused and not sent.
+
+**HTTPS** (same day, same kind of container; spore's code unchanged since the
+260-command run, so that list was not rerun). Offline, through spore: the guest's
+`curl` accepted the good server and refused unknown, self-signed, wrong-name,
+expired and not-yet-valid certificates as it does with no VM; 16 MiB each way
+arrived unchanged; a streamed reply arrived piece by piece; cut-offs ended as
+they do with no VM; a marker sent inside TLS did not appear in spore's frame
+capture; five planted bugs were caught. Real network, 5 of 5: a verified request
+for `openrouter.ai`'s public model list (no key) gave the same model IDs as a
+direct request; with only a test authority trusted it was refused. A reserved
+wrong name was dropped by that server before any certificate, so wrong-name
+rejection was shown offline only.

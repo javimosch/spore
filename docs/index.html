@@ -51,6 +51,7 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <div class="card"><h3>TCP to listed targets</h3><p>TCP written in MFL carries connections to the destinations you list.</p></div>
 <div class="card"><h3>Public destinations only</h3><p>Opt-in: private and other special addresses are blocked in spore, and again by an outer script in a network namespace.</p></div>
 <div class="card"><h3>Names you list</h3><p>Opt-in DNS: spore writes its own query to your resolver and its own answer to the guest, and removes inward addresses.</p></div>
+<div class="card"><h3>HTTPS passes through</h3><p>TLS runs end to end between the guest and the server. The guest needs a client that checks certificates: busybox wget does not.</p></div>
 <div class="card"><h3>Made for agents</h3><p><code>spore guide</code> and <code>spore help-json</code>, semantic exit codes, one typed JSON error line. Follows the <a href="https://cli-specs.intrane.fr" style="color:var(--acc)">output and guide specs</a>.</p></div>
 </div>
 <p><strong>Limits:</strong> no DNS over TCP, IPv6, incoming connections or UDP forwarding. A DNS wildcard lets a guest send data out inside names. The jail is not a sandbox, and nothing was tested against a hostile guest.</p>
@@ -65,7 +66,8 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <p>Success needs <code>--expect-file</code>: a reboot alone exits 98.</p>
 <h2>What was checked, and where</h2>
 <p><strong>2026-12-01</strong> (a local container on one laptop, machin 0.150.0): a written list of 260 commands on the final build, with stock Ubuntu Linux 6.8 serial, disk, network and Docker checks, offline blocking and DNS tests, command-line spec checks and 88 planted bugs and leaks. 257 passed the first time; the other three passed after fixing a test race, splitting a batch that was too long, and rerunning one check with a tight time limit.</p>
-<p><strong>Real network, small:</strong> behind an extra outer rule, the guest looked up one listed name and fetched a file over plain HTTP, 5 of 5 unchanged; an unlisted name was refused and not sent. HTTPS was not tried.</p>
+<p><strong>Real network, small:</strong> behind an extra outer rule, the guest looked up one listed name and fetched a file over plain HTTP, 5 of 5 unchanged; an unlisted name was refused and not sent.</p>
+<p><strong>HTTPS, small:</strong> offline, the guest’s curl accepted a good certificate and refused five bad kinds through spore; 16 MiB each way and a streamed reply passed; five planted bugs were caught. On the real network, 5 of 5 verified requests for a public list (no key). A limit in curl itself: a cut-off reply with no stated length can look successful.</p>
 <p>No security claim and no speed result. Power loss was not tested. All steps and what they need: <code>tests/README.md</code>.</p>
 <h2>Build and test</h2>
 <p>Linux x86-64, <code>machin</code> 0.150.0 or later, a C compiler, <code>as</code>, <code>ld</code>, <code>objcopy</code>, <code>nm</code>, Python 3. The tests need <code>/dev/kvm</code>: run them in a disposable environment.</p>

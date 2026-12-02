@@ -151,6 +151,17 @@ jail alone and, without it, the control.
     tests/mutants.py dns-stray W/tcp both     # the jail against stray UDP; then: none (control)
     tests/mutants.py dns W/tcp 0 1  # 12 bugs, one at a time
 
+### HTTPS from the guest
+
+Needs `curl`, `openssl` and `ca-certificates` installed (they are copied into a
+test guest), root and KVM. After the Linux and TCP preparation:
+
+    tests/https/mkguest.sh W        # W/https: guest with curl, a CA list, a test PKI
+    H="tests/https/run.py W B"
+    $H gate                         # no VM: the same curl against every server case
+    $H ready                        # then: verify bulk many stream cut plaintext round
+    tests/https/mutants.py W insecure   # also: testca clock reset byte
+
 ### TCP (`--tcp-allow`)
 
     tests/tcp/prepare.sh W                    # W/tcp, after tests/linux/prepare.sh; T=tests/tcp
