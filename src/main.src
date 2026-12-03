@@ -137,6 +137,8 @@ func main() {
         given = append(given, s)
     }
     about_command(given)
+    // from here on a stop request is counted, so that it ends in a report
+    caught := kq_install()
     // switches take no value; what is left is the kernel and flag-value pairs
     a := []string{}
     place := 0
@@ -307,7 +309,6 @@ func main() {
     replies := make(chan int)
     go ticker(events)
     cfg.host = new_host(stop_send, grace)
-    caught := kq_install()
     if caught < 0 { refuse(out, "setup_error", fail("catch stop signals", caught)) }
     go stdin_reader(cfg.host.input, cfg.host.more, events)
     go console_writer(cfg.host.output, events)

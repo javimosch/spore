@@ -439,4 +439,5 @@ def main():
         finally:
             x.net.stop()
 
-main()
+if __name__ == "__main__":
+    main()

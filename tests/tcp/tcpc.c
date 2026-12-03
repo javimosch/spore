@@ -1,7 +1,7 @@
 /* tcpc IP PORT PLAN: a test client, run in the guest (and directly on a host to
  * make the reference). It sends "PLAN\n", does its half of the plan and prints
  * one line: bytes and FNV-1a of what it sent and got, and how reading ended.
- * PLAN is MODE:UP:DOWN. Static, so it runs in a bare initramfs. */
+ * PLAN is MODE:UP:DOWN (usage: tcpc IP PORT PLAN [COUNT]). Static, so it runs in a bare initramfs. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
@@ -25,7 +25,19 @@ static const char *why(int e) {
            e == ETIMEDOUT || e == EAGAIN ? "timeout" : e == ENETUNREACH || e == EHOSTUNREACH ? "unreachable" : strerror(e);
 }
 
+static int one(int argc, char **argv);
+/* an optional COUNT runs the plan that many times, one connection after another */
 int main(int argc, char **argv) {
+    int n = argc == 5 ? atoi(argv[4]) : 1;
+    if (argc != 4 && argc != 5) return 2;
+    for (int i = 0; i < n; i++) {
+        int rc = one(4, argv);
+        if (rc) return rc;
+        fflush(stdout);
+    }
+    return 0;
+}
+static int one(int argc, char **argv) {
     if (argc != 4) return 2;
     signal(SIGPIPE, SIG_IGN);
     char mode[32];
@@ -39,7 +51,7 @@ int main(int argc, char **argv) {
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     struct timeval ct = {.tv_sec = 6};
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &ct, sizeof ct);
-    if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { printf("connect=%s\n", errno == EINPROGRESS ? "timeout" : why(errno)); return 0; }
+    if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0) { printf("connect=%s\n", errno == EINPROGRESS ? "timeout" : why(errno)); close(fd); return 0; }
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     char hello[80];
     int hn = snprintf(hello, sizeof hello, "%s\n", argv[3]);

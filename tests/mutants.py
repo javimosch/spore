@@ -173,6 +173,29 @@ SETS = {
     "tcp": [(n, f, o, p, "tests/tcp/segments.py", c, c) for n, f, o, p, c in TCP],
 }
 
+LONG = [  # name, file, original, planted, long-run case that must fail
+    ("stop signal ignored", "vmm", 'if asked == 0 || r.status != "" { return }', 'if asked >= 0 { return }', "stop TERM"),
+    ("grace never ends", "vmm", "} else if now_ms() >= r.stop_until {", "} else if false {", "stop TERM"),
+    ("second signal ignored", "vmm", "} else if asked >= 2 {", "} else if asked >= 200 {", "stop-more"),
+    ("stop reported as success", "vmm", 'r.status = "stopped"\n        r.detail = "stop requested"', 'r.status = "ok"\n        r.detail = "stop requested"', "stop TERM"),
+    ("stdin read without arena", "host", "        arena {\n            chunk := read_bytes(0)", "        if true {\n            chunk := read_bytes(0)", "writes"),
+    ("console line without arena", "vmm", "        arena {\n            text := replace", "        if true {\n            text := replace", "console"),
+    ("stdout written by the main thread", "vmm", "hs(h, hs_writing(), r.buf_len)\n        to := h.output\n        arena { to <- ptr_bytes(buf, r.buf_len) }", "arena { _ := write_bytes(1, ptr_bytes(buf, r.buf_len)) }", "stalled"),
+    ("input not held back", "host", "if going { _ := <-more }", "if going == false { _ := <-more }", "held"),
+]
+
+def long_bug(work, i):
+    name, f, old, new, case = LONG[i]
+    # escape() is only allowed inside an arena
+    more = [("vmm.src", "r.detail = escape(text)", "r.detail = text")] if name == "console line without arena" else []
+    with tempfile.TemporaryDirectory() as d:
+        t = copy_with(d, f + ".src", old, new, more)
+        r = subprocess.run([sys.executable, "-B", "tests/long/run.py", os.path.abspath(work), d + "/out"] + case.split(), cwd=t, capture_output=True, text=True, timeout=26)
+        text = " ".join((r.stdout + r.stderr).split())
+        ok = r.returncode != 0 and "FAIL" in text
+        print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, text[:220]))
+    sys.exit(0 if ok else 1)
+
 def copy_with(d, f, old, new, more=()):
     """A copy of the repo with the bug planted, built into d/out."""
     t = os.path.join(d, "repo")
@@ -310,6 +333,8 @@ if sys.argv[1] == "leak-unlisted":
     leak_unlisted(sys.argv[2], sys.argv[3])
 if sys.argv[1] == "tcp-linux":
     linux_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+if sys.argv[1] == "long":
+    long_bug(sys.argv[2], int(sys.argv[3]))
 M = SETS[sys.argv[1]]
 a, z = int(sys.argv[2]), int(sys.argv[3])
 with concurrent.futures.ThreadPoolExecutor(3) as ex:

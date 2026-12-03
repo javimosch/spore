@@ -182,6 +182,26 @@ replies can be written in advance. `--tcp-lose` drops chosen frames. Both do
 nothing unless given. The periodic-loss step uses 40,000 bytes to fit the time
 limit; 100,000 did not, because recovery without reassembly is slow.
 
+### Long runs and stopping
+
+Needs root, KVM and the serial, disk and TCP work directories under `W`.
+
+    R="tests/long/run.py W B"
+    $R limits                     # then: console writes idle held input
+    $R stalled                    # then: resumed drained
+    $R stop TERM                  # also: stop INT, stop HUP, stop-more, stop-other
+    $R disk                       # then: transfer up, transfer down, pending, lookups
+    $R threads 0                  # then 2, 4, 6, 8: SIGTERM at each thread in turn
+    $R random 1                   # to random 5: 50 stops at random moments
+    tests/mutants.py long W 0     # to 7: eight planted bugs, one at a time
+
+    $R soak                       # NOT under 30 s: one guest for 11 minutes,
+                                  # then 2,000 connections (about 12 minutes)
+
+Memory is measured as resident pages of spore outside guest RAM
+(`/proc/PID/smaps`): after warm-up at most 8 MiB more, and 1 MiB in the second
+half.
+
 ## Limits
 
 SIGKILL tests a supervisor crash, **not power loss**. The Python network peer and

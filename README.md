@@ -107,6 +107,34 @@ repeated loss is slow. spore runs as whoever starts it (root for the jail), and
 **Success needs `--expect-file`:** every listed console line, in order, and then
 a reboot. A reboot alone proves nothing and exits `98`.
 
+### Long runs and stopping
+
+    ./build/spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 reboot=k panic=-1' \
+        --timeout-ms none --max-output none --stop-send 'reboot -f' \
+        --expect-file expected.txt --report report.json
+
+A run has a 25 s deadline and an 8 MiB console limit unless you write `none`.
+**SIGTERM, SIGINT or SIGHUP stop it** and the report is written. With
+`--stop-send TEXT`, spore types TEXT and a newline into the guest's console and
+waits `--stop-grace-ms` (default 10000) for the guest to end; a reboot then
+counts as usual (exit 0 only if every expected line was seen). Without it, when
+the grace passes, or on a second signal, the guest is ended: status `stopped`,
+exit 106. SIGKILL writes no report. SIGINT or SIGHUP that the caller had ignored
+(as `nohup` does) stays ignored.
+
+spore reads stdin only as fast as the serial port is read, and holds the guest
+back while stdout is not read. At the end it waits for an unread stdout until a
+stop request or the deadline; `output_undelivered` in the report is then an
+upper bound of what was lost. The report also has `ran_ms` and `stop_requested`.
+
+- The serial port has **no line speed**: a large burst on stdin keeps the guest
+  busy receiving it (about 20 s per MiB on the test laptop), and its programs
+  wait meanwhile. Builds before this change did the same.
+- `--stop-send` text goes behind input the guest has not read yet, and text sent
+  while the guest is still booting may be lost.
+- `--pcap` grows without limit, and `--dns-max` counts for the whole run.
+- No automatic restart, background mode or status while running.
+
 ### For agents
 
 spore follows the [agent-first CLI specs](https://cli-specs.intrane.fr) for
@@ -122,8 +150,8 @@ output and `guide`:
   codes the guest wrote; spore adds none). The result is the JSON file given with
   `--report`. A failure writes **one JSON error line** to stderr; nothing else.
 - **Exit status** equals `error.code`: `0` success; `80`–`86` fix the arguments;
-  `91`–`99` the guest or a resource failed; `105` deadline (the only
-  `recoverable` one); `110`–`115` a spore fault. `spore help-json` lists all.
+  `91`–`99` the guest or a resource failed; `105` deadline and `106` stopped on request (the
+  `recoverable` ones); `110`–`115` a spore fault. `spore help-json` lists all.
 - Never prompts and never retries. `--json`, `--yes` and `--no-interactive` are
   accepted everywhere.
 - spore has no server, so the specs' HTTP routes do not apply. Other specs of

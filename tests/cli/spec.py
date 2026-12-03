@@ -150,7 +150,7 @@ def errors():
                 code, out, err = spore(words + ["--device", d + "/none"])
                 if code != 94:
                     die("guide example %r: exit %d %r" % (ex["goal"], code, err[:300]))
-    print("ok errors: %d failures as one typed line each (exit = code, recoverable only for 105), success with empty stderr, switches anywhere, %d guide examples accepted" % (len(cases), len(examples)))
+    print("ok errors: %d failures as one typed line each (exit = code, recoverable only for 100-109), success with empty stderr, switches anywhere, %d guide examples accepted" % (len(cases), len(examples)))
 
 def guide():
     body = json.loads(about("guide"))

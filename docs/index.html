@@ -64,6 +64,7 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <div class="card"><h3>Public destinations only</h3><p>Opt-in: private and other special addresses are blocked in spore, and again by an outer script in a network namespace.</p></div>
 <div class="card"><h3>Names you list</h3><p>Opt-in DNS: spore writes its own query to your resolver and its own answer to the guest, and removes inward addresses.</p></div>
 <div class="card"><h3>HTTPS passes through</h3><p>TLS runs end to end between the guest and the server. The guest needs a client that checks certificates: busybox wget does not.</p></div>
+<div class="card"><h3>Long runs, clean stop</h3><p>Opt-in: no deadline and no console limit. A stop signal can type a shutdown command into the guest, then force it; the report is written.</p></div>
 <div class="card"><h3>Made for agents</h3><p><code>spore guide</code> and <code>spore help-json</code>, semantic exit codes, one typed JSON error line. Follows the <a href="https://cli-specs.intrane.fr" style="color:var(--acc)">output and guide specs</a>.</p></div>
 </div>
 <p><strong>Limits:</strong> no DNS over TCP, IPv6, incoming connections or UDP forwarding. A DNS wildcard lets a guest send data out inside names. The jail is not a sandbox, and nothing was tested against a hostile guest.</p>
