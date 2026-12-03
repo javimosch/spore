@@ -4,15 +4,30 @@
 
 A small Linux KVM virtual machine supervisor written in MFL
 ([machin](https://github.com/javimosch/machin)), with a C bridge for the system
-calls. The pair to `cell`: **cell shares the host's kernel; spore brings its own.**
+calls: a guest with its own kernel, a network reach you list, and a command line
+made for agents. The pair to `cell`: **cell shares the host's kernel; spore
+brings its own.**
 
-**A low-level learning project, not a product. No security claim:** it is not a
-proven isolation boundary. The name is a working name; trademark, domain and
-package names are not checked. [MIT license](LICENSE). There is no release yet:
-the version is `0.1.0-dev`.
+> **Status: early, pre-release (`0.1.0-dev`). No security claim yet:** spore is
+> not a proven isolation boundary, has had no security review and was not tested
+> against a hostile guest. Do not rely on it to contain untrusted code.
 
 [Project page](https://javimosch.github.io/spore/) ·
 [cell](https://github.com/javimosch/cell)
+
+## Where it is going
+
+spore aims to become a product:
+
+| | status |
+|---|---|
+| **Open source** | here now: this repository, [MIT license](LICENSE). No release yet |
+| **Enterprise** | planned, not available |
+| **Hosted / Cloud** | planned, not available |
+
+No features, prices or dates are promised for the planned offerings. Questions
+and ideas: [GitHub issues](https://github.com/javimosch/spore/issues). `spore` is
+a working name; trademark, domain and package names are not yet checked.
 
 ## What it does today
 

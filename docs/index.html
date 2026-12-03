@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>spore: a small Linux VM supervisor in MFL</title>
-<meta name="description" content="A learning project: a small KVM supervisor in MFL, with listed network reach, DNS for listed names and an agent-first command line. No security claim.">
+<title>spore: a guest with its own kernel and only the reach you list</title>
+<meta name="description" content="spore: a small KVM supervisor that gives a guest its own kernel and only the network reach you list, with an agent-first command line. Early pre-release, open source; Enterprise and Cloud planned.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="spore: a small Linux VM supervisor in MFL">
-<meta property="og:description" content="A learning project on KVM. No security claim.">
+<meta property="og:title" content="spore: a guest with its own kernel and only the reach you list">
+<meta property="og:description" content="Own kernel, listed network reach, agent-first CLI. Early pre-release, open source. No security claim yet.">
 <meta property="og:url" content="https://javimosch.github.io/spore/">
 <meta property="og:image" content="https://javimosch.github.io/spore/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -31,6 +31,9 @@ h2{margin:2.2em 0 .6em;font-size:1.35rem}
 pre{background:#14201b;color:#eaf5ee;border-radius:12px;padding:16px;overflow-x:auto;font-size:.9rem}
 code{font-family:ui-monospace,monospace}
 .pair{border-left:4px solid var(--acc);padding:4px 16px;font-size:1.15rem}
+.btn{display:inline-block;background:var(--acc);color:var(--bg);padding:10px 18px;border-radius:10px;font-weight:600;text-decoration:none}
+.tag{font-size:.72rem;border:1px solid var(--acc);border-radius:99px;padding:1px 8px;margin-left:6px;white-space:nowrap}
+.tag.plan{border-color:var(--warn);color:var(--warn)}
 footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid var(--line);padding-top:16px}
 </style>
 </head>
@@ -39,10 +42,19 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <header>
 <img src="icon.svg" width="128" height="128" alt="spore icon">
 <h1>spore</h1>
-<p class="lead">A small Linux virtual machine supervisor written in MFL, on KVM, with a C bridge for the system calls.</p>
+<p class="lead">A guest with its own kernel and only the network reach you list. A small Linux virtual machine supervisor on KVM, written in MFL, with a command line made for agents.</p>
+<p><a class="btn" href="https://github.com/javimosch/spore">Get the source</a></p>
 </header>
-<div class="warn"><strong>A low-level learning project, not a product.</strong> No security claim: it is not a proven isolation boundary. “spore” is a working name.</div>
+<div class="warn"><strong>Early, pre-release (0.1.0-dev). No security claim yet:</strong> spore is not a proven isolation boundary, has had no security review and was not tested against a hostile guest. Do not rely on it to contain untrusted code.</div>
 <p class="pair"><code>cell</code> shares the host’s kernel. spore brings its own.</p>
+<h2>Where it is going</h2>
+<p>spore aims to become a product.</p>
+<div class="grid">
+<div class="card"><h3>Open source <span class="tag">here now</span></h3><p>The source on GitHub, MIT license. No release yet.</p></div>
+<div class="card"><h3>Enterprise <span class="tag plan">planned</span></h3><p>Not available. Nothing is promised yet.</p></div>
+<div class="card"><h3>Hosted / Cloud <span class="tag plan">planned</span></h3><p>Not available. Nothing is promised yet.</p></div>
+</div>
+<p>Questions and ideas: <a href="https://github.com/javimosch/spore/issues" style="color:var(--acc)">GitHub issues</a>. “spore” is a working name.</p>
 <h2>What it does today</h2>
 <div class="grid">
 <div class="card"><h3>One guest, one vCPU</h3><p>x86-64 Linux with a 16550 serial console on stdin and stdout.</p></div>

@@ -1,6 +1,9 @@
 # spore
 
-- Learning project; read README.md first. Make no security or product claim.
+- spore aims to become a product (open source; Enterprise and Hosted/Cloud are
+  planned). Read README.md first. Claims must match what is true: never describe
+  a planned offering as available, and make no security claim until a review
+  supports one.
 - For a new capability, write requirements and pass/fail rules first and get them
   approved, then build. Never relax a rule after seeing results.
 - All networking is written in MFL; no passt, slirp or similar helper.

@@ -187,7 +187,7 @@ func help_json() (q) {
 }
 
 // ---- the guide -------------------------------------------------------------
-func guide_what() (s) { s = "spore: a small Linux KVM virtual machine supervisor written in MFL (a learning project, not a security boundary)" }
+func guide_what() (s) { s = "spore: a small Linux KVM virtual machine supervisor written in MFL (early pre-release, not a proven security boundary)" }
 func guide_one_liner() (s) { s = "spore boots a Linux bzImage in its own virtual machine with a serial console, an optional virtio disk and an optional virtio network card whose reach you list; the guest's console is spore's stdin and stdout, and the outcome is a JSON report plus a semantic exit code." }
 
 func guide_model() (t) {
@@ -357,7 +357,7 @@ func guide_human() {
 }
 
 func help_text() {
-    println("spore " + version() + ": a small Linux KVM supervisor (learning project, no security claim)")
+    println("spore " + version() + ": a small Linux KVM supervisor (early pre-release, no security claim)")
     println("")
     println("usage:")
     println("  spore <bzImage> --report FILE [flags]   boot a guest; its console is stdin/stdout")
