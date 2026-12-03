@@ -182,12 +182,15 @@ LONG = [  # name, file, original, planted, long-run case that must fail
     ("console line without arena", "vmm", "        arena {\n            text := replace", "        if true {\n            text := replace", "console"),
     ("stdout written by the main thread", "vmm", "hs(h, hs_writing(), r.buf_len)\n        to := h.output\n        arena { to <- ptr_bytes(buf, r.buf_len) }", "arena { _ := write_bytes(1, ptr_bytes(buf, r.buf_len)) }", "stalled"),
     ("input not held back", "host", "if going { _ := <-more }", "if going == false { _ := <-more }", "held"),
+    ("disk request without arena", "blk", "        arena {\n            head := peek_u16", "        if true {\n            head := peek_u16", "flushes"),
 ]
 
 def long_bug(work, i):
     name, f, old, new, case = LONG[i]
     # escape() is only allowed inside an arena
     more = [("vmm.src", "r.detail = escape(text)", "r.detail = text")] if name == "console line without arena" else []
+    if name == "disk request without arena":
+        more = [("blk.src", "d.broken = escape(why)", "d.broken = why")]
     with tempfile.TemporaryDirectory() as d:
         t = copy_with(d, f + ".src", old, new, more)
         r = subprocess.run([sys.executable, "-B", "tests/long/run.py", os.path.abspath(work), d + "/out"] + case.split(), cwd=t, capture_output=True, text=True, timeout=26)

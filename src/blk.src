@@ -241,24 +241,27 @@ func service(d0) (d) {
     header := alloc(16)
     done := 0
     for done < pending && d.broken == "" {
-        head := peek_u16(d.mem + d.avail, 4 + 2 * (d.last_avail % d.num))
-        c, why := walk(d, head)
-        if why == "" && (c.rtotal < 16 || c.wtotal < 1) { why = "request without a whole header and a status byte" }
-        if why != "" {
-            d.broken = why
-        } else {
-            gather(d, c, header, 16)
-            u, status, written := perform(d, c, peek_u32(header, 0), peek_u64(header, 8))
-            d = u
-            put_writable(d, c, c.wtotal - 1, status)
-            // the entry first, then the index that publishes it
-            slot := 4 + 8 * (d.used_idx % d.num)
-            poke_u32(d.mem + d.used, slot, head)
-            poke_u32(d.mem + d.used, slot + 4, written)
-            d.used_idx = (d.used_idx + 1) & 0xffff
-            poke_u16(d.mem + d.used, 2, d.used_idx)
-            d.last_avail = (d.last_avail + 1) & 0xffff
-            d.int_status = d.int_status | 1
+        // a request's lists die with it: a long run serves millions
+        arena {
+            head := peek_u16(d.mem + d.avail, 4 + 2 * (d.last_avail % d.num))
+            c, why := walk(d, head)
+            if why == "" && (c.rtotal < 16 || c.wtotal < 1) { why = "request without a whole header and a status byte" }
+            if why != "" {
+                d.broken = escape(why)
+            } else {
+                gather(d, c, header, 16)
+                u, status, written := perform(d, c, peek_u32(header, 0), peek_u64(header, 8))
+                d = u
+                put_writable(d, c, c.wtotal - 1, status)
+                // the entry first, then the index that publishes it
+                slot := 4 + 8 * (d.used_idx % d.num)
+                poke_u32(d.mem + d.used, slot, head)
+                poke_u32(d.mem + d.used, slot + 4, written)
+                d.used_idx = (d.used_idx + 1) & 0xffff
+                poke_u16(d.mem + d.used, 2, d.used_idx)
+                d.last_avail = (d.last_avail + 1) & 0xffff
+                d.int_status = d.int_status | 1
+            }
         }
         done = done + 1
     }

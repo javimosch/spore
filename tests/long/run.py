@@ -141,6 +141,24 @@ def lookups(work, build, arg):
     finally:
         x.net.stop()
 
+def flushes(work, build, arg):
+    """many disk requests: each write is followed by a sync"""
+    image = work + "/flushes.img"
+    hostdisk.make(image)
+    g = Guest(work, build, "disk", ["--disk", image])
+    g.cmd("mount -t ext4 /dev/vda /mnt")
+    loop = "i=0; while [ $i -lt 700 ]; do echo $i > /mnt/f$((i%16)) && sync; i=$((i+1)); done; echo $i"
+    a = warm(g)
+    one = g.cmd(loop, 9)
+    mid = g.memory()
+    two = g.cmd(loop, 9)
+    c = g.memory()
+    if (one, two) != ("700", "700"):
+        fail("flushes: %r %r" % (one, two))
+    print("ok flushes: 1400 writes, each synced; %s" % bounded("flushes", a, mid, c))
+    g.close()
+    os.remove(image)
+
 # ---- rule 5 -----------------------------------------------------------------
 # A Linux guest takes a burst as fast as the port offers it (there is no line
 # speed), and its programs wait until the burst is in: about 20 s per MiB.
@@ -495,7 +513,7 @@ def soak(work, build, arg):
     finally:
         srv.stop()
 
-CASES = {"limits": limits, "console": console, "writes": writes, "idle": idle, "lookups": lookups, "input": input_, "held": held,
+CASES = {"limits": limits, "console": console, "flushes": flushes, "writes": writes, "idle": idle, "lookups": lookups, "input": input_, "held": held,
          "stalled": stalled, "resumed": resumed, "drained": drained, "stop": stop, "stop-more": stop_more, "stop-other": stop_other, "disk": disk,
          "transfer": transfer, "pending": pending, "soak": soak, "random": random_, "threads": threads}
 

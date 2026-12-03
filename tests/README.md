@@ -187,13 +187,13 @@ limit; 100,000 did not, because recovery without reassembly is slow.
 Needs root, KVM and the serial, disk and TCP work directories under `W`.
 
     R="tests/long/run.py W B"
-    $R limits                     # then: console writes idle held input
+    $R limits                     # then: console writes flushes idle held input
     $R stalled                    # then: resumed drained
     $R stop TERM                  # also: stop INT, stop HUP, stop-more, stop-other
     $R disk                       # then: transfer up, transfer down, pending, lookups
     $R threads 0                  # then 2, 4, 6, 8: SIGTERM at each thread in turn
     $R random 1                   # to random 5: 50 stops at random moments
-    tests/mutants.py long W 0     # to 7: eight planted bugs, one at a time
+    tests/mutants.py long W 0     # to 8: nine planted bugs, one at a time
 
     $R soak                       # NOT under 30 s: one guest for 11 minutes,
                                   # then 2,000 connections (about 12 minutes)
