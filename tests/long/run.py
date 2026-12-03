@@ -416,7 +416,7 @@ def threads(work, build, arg):
     plan = "both:%d:%d" % (M, M)
     try:
         want = tcprun.reference(work + "/tcp/tcpc", srv.port, plan)
-        total, done, k = 1, [], int(arg)
+        total, done, k = 99, [], int(arg)       # total: known after the first start
         while k < total and len(done) < 2:
             g = Guest(work, build, "net", tcp_flags(srv) + POLITE + ["--stop-grace-ms", "15000"])
             mark = g.start("tcpc %s 9000 %s" % (IP, plan))
@@ -433,6 +433,8 @@ def threads(work, build, arg):
                 fail("thread %d of %d: transfer gave %r, directly %r" % (k, total, got, want))
             done.append(k)
             k += 1
+        if not done:
+            fail("threads: nothing was signalled: from %s of %d threads" % (arg, total))
         print("ok threads: SIGTERM at thread(s) %r of %d during a 16 MiB transfer each way: result as direct, polite exit 0" % (done, total))
     finally:
         srv.stop()
