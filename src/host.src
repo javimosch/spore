@@ -1,0 +1,89 @@
+// The host side of the serial console and the stop request. One goroutine reads
+// stdin and one writes stdout, each with a single piece in hand, so a slow
+// guest or a slow reader holds the other side back instead of filling memory.
+// A piece in hand outlives a run (--repeat): its state is in raw memory.
+
+type Host struct { st int  buf int  input chan bytes  more chan int  output chan bytes  stop_send string  stop_grace int }
+
+func ev_flushed() (n) { n = 16 }
+// bytes the console may hold while the writer is busy; then the guest waits
+func out_max() (n) { n = 65536 }
+// port writes the vCPU may send before it asks again
+func out_credit() (n) { n = 1024 }
+// ring room kept free of stdin, for --stop-send
+func stop_room() (n) { n = 8192 }
+// at the end of a run, how long an unread stdout may stay unread
+func drain_ms() (n) { n = 2000 }
+
+func hs_input() (n) { n = 0 }
+func hs_writing() (n) { n = 8 }
+func hs_lost() (n) { n = 16 }
+func hg(h, at) (v) { v = peek_u64(h.st, at) }
+func hs(h, at, v) { poke_u64(h.st, at, v) }
+
+func new_host(stop_send, stop_grace) (h) {
+    st := alloc(24)
+    hs_zero := 0
+    for hs_zero < 3 {
+        poke_u64(st, hs_zero * 8, 0)
+        hs_zero = hs_zero + 1
+    }
+    h = Host{st: st, buf: alloc(out_max() + 2 * out_credit()), input: make(chan bytes), more: make(chan int), output: make(chan bytes), stop_send: stop_send, stop_grace: stop_grace}
+}
+
+func stdin_reader(input, more, events) {
+    going := true
+    for going {
+        arena {
+            chunk := read_bytes(0)
+            if len(chunk) == 0 { going = false }
+            else {
+                input <- chunk
+                events <- event(ev_input(), 0, len(chunk))
+            }
+        }
+        if going { _ := <-more }
+    }
+}
+
+func console_writer(output, events) {
+    for {
+        arena {
+            b := <-output
+            // write_bytes goes on after a partial write; short means stdout failed
+            sent := write_bytes(1, b)
+            if sent < 0 { sent = 0 }
+            events <- event(ev_flushed(), 0, len(b) - sent)
+        }
+    }
+}
+
+// an event of the host's own, from the run's loop or while it winds down
+func host_note(h, kind, payload) {
+    if kind == ev_input() { hs(h, hs_input(), payload) }
+    else if kind == ev_flushed() {
+        hs(h, hs_writing(), 0)
+        hs(h, hs_lost(), hg(h, hs_lost()) + payload)
+    }
+}
+
+// hand the waiting piece of stdin to the serial port, if the ring has room
+func feed_input(h, u0) (u, fed) {
+    u = u0
+    fed = false
+    n := hg(h, hs_input())
+    if n == 0 || ring_size() - (u.tail - u.head) < n + stop_room() { return }
+    arena {
+        from := h.input
+        b := <-from
+        i := 0
+        for i < len(b) {
+            u = uart_receive(u, byte_at(b, i))
+            i = i + 1
+        }
+    }
+    hs(h, hs_input(), 0)
+    go_ahead := h.more
+    go_ahead <- 1
+    fed = true
+}

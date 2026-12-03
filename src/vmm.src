@@ -31,13 +31,15 @@ extern "kvmbridge" {
     fn kv_const(string) int
     fn kn_const(string) int
     fn kn_random32() int
+    fn kq_install() int
+    fn kq_count() int
 }
 
-type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver }
+type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver  host Host }
 type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int }
-type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string }
+type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string  ran_ms int  stop_requested bool  output_undelivered int }
 // what the main thread keeps while a guest runs
-type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks  resolver Resolver }
+type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks  resolver Resolver  held bool  stop_until int  ran_ms int  undelivered int }
 
 func zero_page() (n) { n = 0x10000 }
 func cmdline_at() (n) { n = 0x20000 }
@@ -280,18 +282,6 @@ func ticker(events) {
     }
 }
 
-func stdin_reader(events) {
-    for {
-        chunk := read_bytes(0)
-        if len(chunk) == 0 { return }
-        i := 0
-        for i < len(chunk) {
-            events <- event(ev_input(), 0, byte_at(chunk, i))
-            i = i + 1
-        }
-    }
-}
-
 // The vCPU thread only decodes exits. A read waits for the owner's reply.
 // which device an access belongs to: 1 disk, 2 network, 0 none (the run ends)
 func device_at(addr, size, has_disk, has_net) (dev) {
@@ -309,6 +299,7 @@ func window_of(dev) (base) {
 func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
     kt_enter(0, run)
     go_on := true
+    unheard := 0
     for go_on && kt_stopping(0) == 0 {
         r := kh_ioctl(fd, kh_const("RUN"), 0)
         if kt_stopping(0) == 1 {
@@ -335,7 +326,16 @@ func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
                         at := off + i * size
                         what := (size << 24) | (port << 8)
                         if dir == kh_const("IO_OUT") {
-                            events <- event(ev_out(), 0, what | peek_u8(run, at))
+                            // every so many writes, wait until the owner has room:
+                            // what is on its way to it stays bounded
+                            unheard = unheard + 1
+                            ask := 0
+                            if unheard == out_credit() { ask = 1 }
+                            events <- event(ev_out(), ask, what | peek_u8(run, at))
+                            if ask == 1 {
+                                _ := <-replies
+                                unheard = 0
+                            }
                         } else {
                             events <- event(ev_in(), 0, what)
                             value := <-replies
@@ -393,10 +393,13 @@ func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
     events <- event(ev_gone(), 0, 0)
 }
 
-func flush_out(r0, buf) (r) {
+// give the console bytes to the writer, if it is free
+func flush_out(h, r0, buf) (r) {
     r = r0
-    if r.buf_len > 0 {
-        _ := write_bytes(1, ptr_bytes(buf, r.buf_len))
+    if r.buf_len > 0 && hg(h, hs_writing()) == 0 {
+        hs(h, hs_writing(), r.buf_len)
+        to := h.output
+        arena { to <- ptr_bytes(buf, r.buf_len) }
         r.buf_len = 0
     }
 }
@@ -409,7 +412,7 @@ func is_panic(line) (yes) {
 // expected marker (whole line) and signs of a crash.
 func console_byte(cfg, r0, buf, line, value) (r) {
     r = r0
-    if r.sent >= cfg.max_output {
+    if cfg.max_output >= 0 && r.sent >= cfg.max_output {
         r.status = "output_limit"
         r.detail = "more than " + str(cfg.max_output) + " bytes of output"
         return
@@ -418,20 +421,77 @@ func console_byte(cfg, r0, buf, line, value) (r) {
     poke_u8(buf, r.buf_len, value)
     r.buf_len = r.buf_len + 1
     if value == 10 {
-        text := replace(bytes_str(ptr_bytes(line, r.line_len)), "\r", "")
-        if is_panic(text) {
-            r.status = "guest_panic"
-            r.detail = text
-        } else if r.matched < len(cfg.expect) && text == cfg.expect[r.matched] {
-            r.matched = r.matched + 1
+        arena {
+            text := replace(bytes_str(ptr_bytes(line, r.line_len)), "\r", "")
+            if is_panic(text) {
+                r.status = "guest_panic"
+                r.detail = escape(text)
+            } else if r.matched < len(cfg.expect) && text == cfg.expect[r.matched] {
+                r.matched = r.matched + 1
+            }
         }
         r.line_len = 0
-        r = flush_out(r, buf)
+        r = flush_out(cfg.host, r, buf)
     } else if r.line_len < line_max() {
         poke_u8(line, r.line_len, value)
         r.line_len = r.line_len + 1
     }
-    if r.buf_len >= line_max() { r = flush_out(r, buf) }
+    if r.buf_len >= line_max() { r = flush_out(cfg.host, r, buf) }
+}
+
+// SIGTERM, SIGINT or SIGHUP: ask the guest with --stop-send, then force
+func stop_work(v, h, r0) (r) {
+    r = r0
+    asked := kq_count()
+    if asked == 0 || r.status != "" { return }
+    if r.stop_until == 0 && h.stop_send != "" {
+        arena {
+            text := bytes(h.stop_send + "\n")
+            i := 0
+            for i < len(text) {
+                r.uart = uart_receive(r.uart, byte_at(text, i))
+                i = i + 1
+            }
+        }
+        r.stop_until = now_ms() + h.stop_grace
+        r = update_irq(v, r, false)
+    } else if h.stop_send == "" {
+        r.status = "stopped"
+        r.detail = "stop requested"
+    } else if asked >= 2 {
+        r.status = "stopped"
+        r.detail = "a second stop request"
+    } else if now_ms() >= r.stop_until {
+        r.status = "stopped"
+        r.detail = "the guest did not end within the grace of " + str(h.stop_grace) + " ms"
+    }
+}
+
+func input_work(v, h, r0) (r) {
+    r = r0
+    if r.status != "" { return }
+    u, fed := feed_input(h, r.uart)
+    r.uart = u
+    if fed { r = update_irq(v, r, false) }
+}
+
+// after the guest: deliver what is left of its console. An unread stdout is
+// waited for until a stop request or the deadline, then given up
+func drain(h, r0, buf, events, deadline) (r) {
+    r = r0
+    moved := now_ms()
+    r = flush_out(h, r, buf)
+    for r.buf_len > 0 || hg(h, hs_writing()) > 0 {
+        e := <-events
+        kind := e >> 56
+        host_note(h, kind, e & 0xffffffffff)
+        if kind == ev_flushed() {
+            moved = now_ms()
+            r = flush_out(h, r, buf)
+        }
+        late := deadline > 0 && now_ms() >= deadline
+        if (late || kq_count() > 0) && now_ms() - moved >= drain_ms() { return }
+    }
 }
 
 // update_irq drives IRQ 4 to what the port wants. The line is edge triggered,
@@ -550,7 +610,7 @@ func net_work(v, r0, events) (r) {
 }
 
 func execute(cfg, v, uart, events, replies, seen) (r) {
-    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap), socks: cfg.socks, resolver: cfg.resolver}
+    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap), socks: cfg.socks, resolver: cfg.resolver, held: false, stop_until: 0, ran_ms: 0, undelivered: 0}
     if cfg.allow != 0 {
         r.net.allow = cfg.allow
         r.net.tcp = tcp_table()
@@ -570,10 +630,14 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
     mmio_pending := false
     mmio_off := 0
     mmio_size := 0
-    buf := alloc(line_max() + 1)
+    h := cfg.host
+    hs(h, hs_lost(), 0)
+    buf := h.buf
     line := alloc(line_max() + 1)
     go vcpu_thread(v.fd, v.run, v.run_size, has_disk, has_net, events, replies)
-    deadline := now_ms() + cfg.timeout_ms
+    started := now_ms()
+    deadline := 0
+    if cfg.timeout_ms >= 0 { deadline = started + cfg.timeout_ms }
     gone := false
     stop_at := 0
     for gone == false {
@@ -593,16 +657,27 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
                 r = net_work(v, r, events)
             }
         } else if kind == ev_input() {
-            r.uart = uart_receive(r.uart, payload)
-            if r.status == "" { r = update_irq(v, r, false) }
+            host_note(h, kind, payload)
+            r = input_work(v, h, r)
+        } else if kind == ev_flushed() {
+            host_note(h, kind, payload)
+            r = flush_out(h, r, buf)
+            if r.held && r.buf_len < out_max() {
+                r.held = false
+                replies <- 0
+            }
         } else if kind == ev_tick() {
-            r = flush_out(r, buf)
+            r = flush_out(h, r, buf)
+            r = input_work(v, h, r)
             if r.status == "" { r = net_work(v, r, events) }
         } else if kind == ev_out() {
             size := payload >> 24
             port := (payload >> 8) & 0xffff
             value := payload & 255
+            asks := ((e >> 40) & 255) == 1
             if r.status != "" {
+                // a vCPU that asked is answered also while stopping
+                if asks { replies <- 0 }
                 continue
             }
             if port >= 0x3f8 && port <= 0x3ff && size == 1 {
@@ -618,6 +693,11 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
                 } else { r.kbd = r.kbd + 1 }
             } else {
                 count_port(seen, port, true)
+            }
+            // a full console buffer holds the guest here
+            if asks {
+                if r.status == "" && r.buf_len >= out_max() { r.held = true }
+                else { replies <- 0 }
             }
         } else if kind == ev_in() {
             size := payload >> 24
@@ -637,6 +717,7 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
             }
             // always answer, even while stopping: the vCPU thread is waiting
             replies <- value
+            r = input_work(v, h, r)
         } else if kind == ev_mmio_write() {
             if mmio_pending == false {
                 mmio_pending = true
@@ -682,31 +763,40 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
             else if code == end_run_error() { r.status = "run_error"  r.detail = "KVM could not run the guest (" + str(payload) + ")" }
             else { r.status = "unknown_exit"  r.detail = "unhandled exit " + str(payload) }
         }
-        if r.status == "" && now_ms() >= deadline {
+        r = stop_work(v, h, r)
+        if r.status == "" && deadline > 0 && now_ms() >= deadline {
             r.status = "timeout"
             r.detail = "deadline of " + str(cfg.timeout_ms) + " ms passed"
         }
         if r.status != "" && stop_at == 0 {
             kt_kick(0)
             stop_at = now_ms()
+            // after the kick, so a vCPU held at a full console leaves at once
+            if r.held {
+                r.held = false
+                replies <- 0
+            }
         }
         if stop_at != 0 && gone == false && now_ms() - stop_at > 2000 {
             r.status = "stuck_vcpu"
             r.detail = "the vCPU thread did not stop"
-            r = flush_out(r, buf)
+            r.ran_ms = now_ms() - started
+            r.undelivered = r.buf_len + hg(h, hs_writing())
             return
         }
     }
-    r = flush_out(r, buf)
+    r.ran_ms = now_ms() - started
     if r.net.tcp != 0 {
-        x, stuck := relay_stop(r.net.tcp, r.socks, events, r.net.dns, r.resolver)
+        x, stuck := relay_stop(r.net.tcp, r.socks, events, r.net.dns, r.resolver, h)
         r.socks = x
         if stuck {
             r.status = "stuck_socket"
             r.detail = "a socket goroutine did not stop"
         }
     }
-    free(buf)
+    r = drain(h, r, buf, events, deadline)
+    // an upper bound: a piece in the writer's hands may be partly written
+    r.undelivered = r.buf_len + hg(h, hs_writing()) + hg(h, hs_lost())
     free(line)
 }
 
@@ -732,7 +822,7 @@ func verdict(cfg, r) (status, detail) {
 }
 
 func blank(status, detail) (res) {
-    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0, tcp_connections: 0, tcp_resets: 0, tcp_lost_frames: 0, dns: ""}
+    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0, tcp_connections: 0, tcp_resets: 0, tcp_lost_frames: 0, dns: "", ran_ms: 0, stop_requested: false, output_undelivered: 0}
 }
 
 func run_guest(cfg, ring, events, replies) (res) {
@@ -781,5 +871,5 @@ func run_guest(cfg, ring, events, replies) (res) {
         destroy(v)
         free_net(r.net)
     }
-    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads, disk_writes: r.disk.writes, disk_flushes: r.disk.flushes, disk_io_errors: r.disk.io_errors, disk_refused: r.disk.refused, disk_bad_access: r.disk.bad_access, disk_irqs: r.disk.irqs, net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked}
+    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads, disk_writes: r.disk.writes, disk_flushes: r.disk.flushes, disk_io_errors: r.disk.io_errors, disk_refused: r.disk.refused, disk_bad_access: r.disk.bad_access, disk_irqs: r.disk.irqs, net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked, ran_ms: r.ran_ms, stop_requested: kq_count() > 0, output_undelivered: r.undelivered}
 }

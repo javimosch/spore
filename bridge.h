@@ -1,6 +1,7 @@
 /* kvm-disk's bridge plus constants for the network card. No networking code in
  * C: sockets are MFL's. */
 #include "bridge/disk.h"
+#include "bridge/stop.h"
 #include <linux/virtio_net.h>
 #include <sys/random.h>
 

@@ -11,8 +11,10 @@ func options() (t) {
     t = append(t, "--initrd|FILE|run|initramfs")
     t = append(t, "--cmdline|TEXT|run|guest kernel command line")
     t = append(t, "--ram-mib|N|run|guest memory, 32 to 3072 (default 512)")
-    t = append(t, "--timeout-ms|N|run|deadline for one run, 1 to 600000 (default 25000)")
-    t = append(t, "--max-output|N|run|serial output limit in bytes, up to 67108864 (default 8388608)")
+    t = append(t, "--timeout-ms|N|run|deadline for one run, 1 to 600000 (default 25000), or none for no deadline")
+    t = append(t, "--max-output|N|run|serial output limit in bytes, up to 67108864 (default 8388608), or none")
+    t = append(t, "--stop-send|TEXT|run|on SIGTERM, SIGINT or SIGHUP: write TEXT and a newline to the guest and wait for it to end (without it, stop at once)")
+    t = append(t, "--stop-grace-ms|N|run|with --stop-send: how long to wait, 1 to 600000 (default 10000); a second signal ends the wait")
     t = append(t, "--expect-file|FILE|run|needed for success: serial lines that must appear, in order, before the guest reboots")
     t = append(t, "--repeat|N|run|boot N times in one process, 1 to 1000, and report resource growth")
     t = append(t, "--device|PATH|run|KVM device (default /dev/kvm)")
@@ -55,6 +57,7 @@ func exits() (t) {
     t = append(t, "98|guest_error|false|guest_error|the guest ended without the expected lines|read the report's detail and the guest's console")
     t = append(t, "99|guest_shutdown|false|shutdown|the guest shut down in a way spore does not treat as success|read the guest's console")
     t = append(t, "105|timeout|true|timeout|the run passed its deadline|raise --timeout-ms, or read the guest's console")
+    t = append(t, "106|stopped|true|stopped|a stop was requested and the guest was ended by force|give --stop-send a command that shuts the guest down, or raise --stop-grace-ms")
     t = append(t, "110|internal_error|false|internal|an error spore has no name for|report it with the report file")
     t = append(t, "111|run_error|false|run_error|running the virtual CPU or a device failed|report it with the report file")
     t = append(t, "112|unstable|false|unstable|runs of --repeat did not agree|read the report's detail")
@@ -192,7 +195,7 @@ func guide_one_liner() (s) { s = "spore boots a Linux bzImage in its own virtual
 
 func guide_model() (t) {
     t = []string{}
-    t = append(t, "process|one process, one virtual machine, one virtual CPU; it ends when the guest does or at the deadline")
+    t = append(t, "process|one process, one virtual machine, one virtual CPU; it ends when the guest does, at the deadline, or on a stop request")
     t = append(t, "streams|stdin goes to the guest's serial port and the guest's serial output is stdout, byte for byte; stderr carries only the one typed error line")
     t = append(t, "report|JSON written to --report: ok, version, exit_code, status, detail and counters")
     t = append(t, "success|exit 0 needs --expect-file: every listed line appeared, in order, and then the guest asked to reboot. Without it a reboot ends as guest_error (98), because a reboot alone proves nothing")
@@ -217,7 +220,7 @@ func guide_concepts() (t) {
     t = append(t, "listed_target|--tcp-allow maps an address the guest uses to one host address and port; it is the only way to a blocked destination")
     t = append(t, "public|with --net-public, every IPv4 address outside the special ranges, the host's own addresses and --tcp-deny; port 25 stays closed unless --net-port25 on")
     t = append(t, "dns|the guest's resolv.conf names 10.77.0.1; spore writes its own query for a listed name, type A; AAAA gets an empty answer; addresses the public policy would block are removed from answers")
-    t = append(t, "exit_status|0 success; 80-89 fix the arguments; 91-99 the guest or a resource failed, do not just retry; 105 deadline, may retry; 110-119 a spore fault, report it")
+    t = append(t, "exit_status|0 success; 80-89 fix the arguments; 91-99 the guest or a resource failed, do not just retry; 105 deadline, may retry; 106 stopped on request; 110-119 a spore fault, report it")
 }
 
 func guide_examples() (t) {
@@ -235,7 +238,11 @@ func guide_gotchas() (t) {
     t = append(t, "No security claim: spore is not a proven isolation boundary, runs as the user who starts it, and was not tested against a hostile guest.")
     t = append(t, "--report is required: nothing about the run goes to stderr but the error line.")
     t = append(t, "stdout is the guest's bytes unchanged, so it can hold escape codes the guest wrote; spore adds none.")
-    t = append(t, "The deadline defaults to 25 s and covers the boot.")
+    t = append(t, "The deadline defaults to 25 s and covers the boot. A long-running guest needs --timeout-ms none and usually --max-output none.")
+    t = append(t, "SIGTERM, SIGINT and SIGHUP stop the run and write the report; SIGKILL writes none. SIGINT or SIGHUP ignored by the caller (nohup) stays ignored.")
+    t = append(t, "--stop-send text goes behind input the guest has not read yet. A reboot within the grace counts as success only if every expected line was seen.")
+    t = append(t, "An unread stdout holds the guest back. At the end spore waits for it until a stop request or the deadline; output_undelivered in the report is an upper bound of what was lost.")
+    t = append(t, "--pcap grows without limit, and --dns-max counts for the whole run.")
     t = append(t, "--net-public cannot see a router's public address or a VPN on public ranges: add them with --tcp-deny, and use tools/jail.sh for a second block.")
     t = append(t, "--dns with a wildcard lets the guest send data out inside names. The resolver and the domain's name server see every lookup.")
     t = append(t, "No DNS over TCP, no IPv6, no incoming connections, no UDP forwarding; out of order TCP data is dropped, so recovery under loss is slow.")

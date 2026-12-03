@@ -241,7 +241,7 @@ func relay_busy(x) (yes) {
 
 // The run is over. Every socket and goroutine must be gone before it ends, and
 // a transfer cut off here must not look complete to the host side.
-func relay_stop(t, x0, events, dm, resolver) (x, stuck) {
+func relay_stop(t, x0, events, dm, resolver, h) (x, stuck) {
     x = x0
     stuck = false
     i := 0
@@ -267,6 +267,7 @@ func relay_stop(t, x0, events, dm, resolver) (x, stuck) {
         kind := e >> 56
         if kind >= ev_conn() && kind <= ev_writer_gone() { x = relay_event(t, x, kind, (e >> 40) & 0xffff, e & 0xffffffffff, events, now_ms()) }
         else if kind == ev_dns() && dm != 0 { dns_discard(dm, resolver, (e >> 40) & 0xffff) }
+        else { host_note(h, kind, e & 0xffffffffff) }
         if now_ms() > until { stuck = true  return }
     }
 }
