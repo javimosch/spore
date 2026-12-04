@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>spore: a guest with its own kernel and only the reach you list</title>
-<meta name="description" content="spore: a small KVM supervisor that gives a guest its own kernel and only the network reach you list, with an agent-first command line. Early pre-release, open source; Enterprise and Cloud planned.">
+<meta name="description" content="spore: a small KVM supervisor that gives a guest its own kernel and only the network reach you list, with a scriptable command line. Early pre-release, open source; Enterprise and Cloud planned.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="spore: a guest with its own kernel and only the reach you list">
-<meta property="og:description" content="Own kernel, listed network reach, agent-first CLI. Early pre-release, open source. No security claim yet.">
+<meta property="og:description" content="Own kernel, listed network reach, scriptable CLI. Early pre-release, open source. No security claim yet.">
 <meta property="og:url" content="https://javimosch.github.io/spore/">
 <meta property="og:image" content="https://javimosch.github.io/spore/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -42,7 +42,7 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <header>
 <img src="icon.svg" width="128" height="128" alt="spore icon">
 <h1>spore</h1>
-<p class="lead">A guest with its own kernel and only the network reach you list. A small Linux virtual machine supervisor on KVM, written in MFL, with a command line made for agents.</p>
+<p class="lead">A guest with its own kernel and only the network reach you list. A small Linux virtual machine supervisor on KVM, written in MFL, with a command line made for scripts and programs.</p>
 <p><a class="btn" href="https://github.com/javimosch/spore">Get the source</a></p>
 </header>
 <div class="warn"><strong>Early, pre-release (0.1.0-dev). No security claim yet:</strong> spore is not a proven isolation boundary, has had no security review and was not tested against a hostile guest. Do not rely on it to contain untrusted code.</div>
@@ -65,7 +65,7 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 <div class="card"><h3>Names you list</h3><p>Opt-in DNS: spore writes its own query to your resolver and its own answer to the guest, and removes inward addresses.</p></div>
 <div class="card"><h3>HTTPS passes through</h3><p>TLS runs end to end between the guest and the server. The guest needs a client that checks certificates: busybox wget does not.</p></div>
 <div class="card"><h3>Long runs, clean stop</h3><p>Opt-in: no deadline and no console limit. A stop signal can type a shutdown command into the guest, then force it; the report is written.</p></div>
-<div class="card"><h3>Made for agents</h3><p><code>spore guide</code> and <code>spore help-json</code>, semantic exit codes, one typed JSON error line. Follows the <a href="https://cli-specs.intrane.fr" style="color:var(--acc)">output and guide specs</a>.</p></div>
+<div class="card"><h3>Scriptable command line</h3><p><code>spore guide</code> and <code>spore help-json</code>, semantic exit codes, one typed JSON error line. Follows the <a href="https://cli-specs.intrane.fr" style="color:var(--acc)">output and guide specs</a>.</p></div>
 </div>
 <p><strong>Limits:</strong> no DNS over TCP, IPv6, incoming connections or UDP forwarding. A DNS wildcard lets a guest send data out inside names. The jail is not a sandbox, and nothing was tested against a hostile guest.</p>
 <h2>Use it</h2>

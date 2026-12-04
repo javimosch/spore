@@ -5,7 +5,7 @@
 A small Linux KVM virtual machine supervisor written in MFL
 ([machin](https://github.com/javimosch/machin)), with a C bridge for the system
 calls: a guest with its own kernel, a network reach you list, and a command line
-made for agents. The pair to `cell`: **cell shares the host's kernel; spore
+made for scripts and programs. The pair to `cell`: **cell shares the host's kernel; spore
 brings its own.**
 
 > **Status: early, pre-release (`0.1.0-dev`). No security claim yet:** spore is
@@ -138,10 +138,9 @@ upper bound of what was lost. The report also has `ran_ms` and `stop_requested`.
   by its ID stays pending there: nothing stops.
 - No automatic restart, background mode or status while running.
 
-### For agents
+### Scripting spore
 
-spore follows the [agent-first CLI specs](https://cli-specs.intrane.fr) for
-output and `guide`:
+spore follows the output and `guide` [CLI specs](https://cli-specs.intrane.fr):
 
 | command | gives |
 |---|---|
