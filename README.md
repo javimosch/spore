@@ -212,3 +212,13 @@ for `openrouter.ai`'s public model list (no key) gave the same model IDs as a
 direct request; with only a test authority trusted it was refused. A reserved
 wrong name was dropped by that server before any certificate, so wrong-name
 rejection was shown offline only.
+
+**Long runs and stopping** (2026-12-04, one laptop, disposable local container):
+the 261-command list passed on the first attempt, and 38 of 39 long-run cases
+passed (five of them on a rerun, after the one failing case had left its guest
+running). One guest ran **11.7 minutes** with a disk write, a TCP request and a
+console line each second, then 2000 connections, then a polite stop; spore's
+memory outside guest RAM stayed flat in the timed part. A first such run failed
+on memory growth per disk write, which was fixed. The failing case: a signal
+aimed by thread ID at the kernel's KVM worker thread stops nothing. Longer runs,
+output past 64 MiB and input past 1 MiB were not tried.
