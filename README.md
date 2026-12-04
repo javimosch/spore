@@ -133,6 +133,9 @@ upper bound of what was lost. The report also has `ran_ms` and `stop_requested`.
 - `--stop-send` text goes behind input the guest has not read yet, and text sent
   while the guest is still booting may be lost.
 - `--pcap` grows without limit, and `--dns-max` counts for the whole run.
+- Send stop signals to the **process**. Linux adds a KVM worker thread to it
+  (`kvm-nx-lpage-recovery` on the test host), and a signal aimed at that thread
+  by its ID stays pending there: nothing stops.
 - No automatic restart, background mode or status while running.
 
 ### For agents

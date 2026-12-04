@@ -243,6 +243,7 @@ func guide_gotchas() (t) {
     t = append(t, "--stop-send text goes behind input the guest has not read yet. A reboot within the grace counts as success only if every expected line was seen.")
     t = append(t, "An unread stdout holds the guest back. At the end spore waits for it until a stop request or the deadline; output_undelivered in the report is an upper bound of what was lost.")
     t = append(t, "--pcap grows without limit, and --dns-max counts for the whole run.")
+    t = append(t, "Send stop signals to the process: one aimed by thread ID at the kernel's KVM worker thread in it stays pending and stops nothing.")
     t = append(t, "The serial port has no line speed: a large burst on stdin keeps the guest busy receiving it, and its programs wait meanwhile.")
     t = append(t, "--net-public cannot see a router's public address or a VPN on public ranges: add them with --tcp-deny, and use tools/jail.sh for a second block.")
     t = append(t, "--dns with a wildcard lets the guest send data out inside names. The resolver and the domain's name server see every lookup.")
