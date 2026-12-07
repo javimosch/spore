@@ -1,0 +1,38 @@
+// Native process isolation (--isolate, default on). The MFL side only decides
+// WHICH files a run may keep; the mechanism is in bridge/iso.h. The order
+// matters: the report is bound first, so a later failure can still be
+// reported; every other file failing to bind degrades to the error the run
+// would have produced anyway, inside.
+func enter_isolation(cfg, report_path) (bad) {
+    bad = ""
+    r := ki_begin()
+    if r < 0 { bad = "isolation setup (" + ki_where() + "): " + kh_error(r)  return }
+
+    // the scratch device nodes a runtime may touch, then /dev/kvm itself
+    if ki_bind("/dev/null", 1) < 0 { bad = "isolation setup (" + ki_where() + "): /dev/null"  return }
+    if ki_bind("/dev/zero", 1) < 0 { bad = "isolation setup (" + ki_where() + "): /dev/zero"  return }
+    if ki_bind("/dev/urandom", 1) < 0 { bad = "isolation setup (" + ki_where() + "): /dev/urandom"  return }
+
+    // the report first of the explicit files: every later failure is writable
+    r = ki_bind(report_path, 2)
+    if r < 0 { bad = "isolation setup (" + ki_where() + "): report: " + kh_error(r)  return }
+    if cfg.pcap != "" {
+        r = ki_bind(cfg.pcap, 2)
+        if r < 0 { bad = "isolation setup (" + ki_where() + "): pcap: " + kh_error(r)  return }
+    }
+    if cfg.initrd != "" {
+        r = ki_bind(cfg.initrd, 0)
+        if r < 0 { bad = "isolation setup (" + ki_where() + "): initramfs: " + kh_error(r)  return }
+    }
+    if cfg.disk != "" {
+        rw := 1
+        if cfg.disk_ro == 1 { rw = 0 }
+        r = ki_bind(cfg.disk, rw)
+        if r < 0 { bad = "isolation setup (" + ki_where() + "): disk: " + kh_error(r)  return }
+    }
+    r = ki_bind(cfg.device, 1)
+    if r < 0 { bad = "isolation setup (" + ki_where() + "): device: " + kh_error(r)  return }
+
+    r = ki_finish()
+    if r < 0 { bad = "isolation setup (" + ki_where() + "): " + kh_error(r)  return }
+}

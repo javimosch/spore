@@ -18,6 +18,7 @@ func options() (t) {
     t = append(t, "--expect-file|FILE|run|needed for success: serial lines that must appear, in order, before the guest reboots")
     t = append(t, "--repeat|N|run|boot N times in one process, 1 to 1000, and report resource growth")
     t = append(t, "--device|PATH|run|KVM device (default /dev/kvm)")
+    t = append(t, "--isolate|on or off|run|confine the spore process itself: no host filesystem, descriptors or network beyond the files a run is given (default on); host-egress network flags need off")
     t = append(t, "--disk|FILE|disk|virtio disk, read and write, locked")
     t = append(t, "--disk-ro|FILE|disk|virtio disk, read only")
     t = append(t, "--net|on|network|virtio network card; alone it reaches nothing outside spore")

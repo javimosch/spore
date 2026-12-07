@@ -33,6 +33,10 @@ extern "kvmbridge" {
     fn kn_random32() int
     fn kq_install() int
     fn kq_count() int
+    fn ki_begin() int
+    fn ki_where() string
+    fn ki_bind(string, int) int
+    fn ki_finish() int
 }
 
 type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver  host Host }
