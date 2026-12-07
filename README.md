@@ -98,6 +98,19 @@ forwarding. Data that arrives out of order is dropped, so recovery under
 repeated loss is slow. spore runs as whoever starts it (root for the jail), and
 **nothing here is tested against a hostile guest or a taken-over spore**.
 
+## Confinement of spore itself
+
+Before the guest starts, spore confines its own process: a scratch root
+filesystem with only the files the run was given, scratch `/tmp`, scrubbed
+environment, inherited descriptors closed, no new privileges, no
+capabilities, and a syscall allowlist without exec/mount/ptrace/socket. This
+is `--isolate on`, the default. `--isolate off` runs unconfined and is
+required for the host-egress network flags (`--tcp-allow`, `--net-public`,
+`--dns`), which are refused otherwise. If the confinement cannot be set up,
+spore fails closed with a typed `setup_error` instead of running unconfined.
+Every report states `isolation: on` or `off`. This is a tested confinement
+mechanism, **not** a security claim: it has not been independently reviewed.
+
 ## Use it
 
     ./build.sh                                   # needs machin 0.150.0 or later
