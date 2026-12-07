@@ -22,7 +22,19 @@ static long long kd_size(long long fd) {
     return fstat((int)fd, &st) < 0 ? -errno : (long long)st.st_size;
 }
 static long long kd_lock(long long fd, long long exclusive) {
-    return flock((int)fd, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) < 0 ? -errno : 0;
+    /* Process death — especially a SIGKILLed supervisor whose confined child
+       exits on a death pipe — releases locks asynchronously: teardown of a
+       KVM process takes milliseconds the kernel does not owe anyone. A lock
+       that is genuinely held never frees, so a bounded retry window only
+       delays a true refusal by ~300 ms while absorbing teardown races. */
+    int op = (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB;
+    for (int tries = 0; tries < 30; tries++) {
+        if (flock((int)fd, op) == 0) return 0;
+        if (errno != EWOULDBLOCK && errno != EAGAIN) return -errno;
+        struct timespec ts = {0, 10000000};
+        nanosleep(&ts, NULL);
+    }
+    return -EAGAIN;
 }
 /* the whole range or an error: a short transfer is never reported as success */
 static long long kd_pread(long long fd, long long mem, long long n, long long off) {

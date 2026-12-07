@@ -10,6 +10,7 @@
  */
 #define _GNU_SOURCE
 #include <sched.h>
+#include <pthread.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/audit.h>
@@ -142,6 +143,17 @@ static unsigned long ki_mount_flags_of(const char *target) {
 /* ---- the reaper parent ------------------------------------------------ */
 
 static pid_t ki_kid;
+static int ki_dp[2] = {-1, -1};
+
+/* Blocks on the death pipe inside the confined child; when the reaper dies
+   for any reason — including SIGKILL, which cannot be forwarded — the write
+   end closes, read hits EOF, and the whole confined process group exits. */
+static void *ki_deathwatch(void *unused) {
+    char b;
+    while (read(ki_dp[0], &b, 1) > 0) {}
+    syscall(SYS_exit_group, 137);
+    return NULL;
+}
 
 static void ki_forward(int sig) {
     if (ki_kid > 0) kill(ki_kid, sig);
@@ -191,6 +203,11 @@ static long long ki_begin(void) {
     for (int fd = 3; fd < 1024; fd++) close(fd);
 #endif
 
+    /* Death pipe: the reaper holds the write end without ever writing; the
+       confined child reads. EOF means the reaper is gone, however it died —
+       no race, unlike PR_SET_PDEATHSIG, and no namespace-init signal quirks. */
+    if (pipe(ki_dp) != 0) return ki_fail("pipe");
+
     if (unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID) != 0)
         return ki_fail("unshare");
 
@@ -220,7 +237,10 @@ static long long ki_begin(void) {
 
     ki_kid = fork();
     if (ki_kid < 0) return ki_fail("fork");
-    if (ki_kid > 0) ki_reap(); /* never returns */
+    if (ki_kid > 0) {
+        close(ki_dp[0]);
+        ki_reap(); /* never returns */
+    }
 
     /* ---- confined child: pid 1 of the new pid namespace ---- */
     ki_kid = 0;
@@ -229,6 +249,12 @@ static long long ki_begin(void) {
     setpgid(0, 0);
     /* if the reaper dies first, this process must not leak */
     prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0);
+    close(ki_dp[1]);
+    ki_dp[1] = -1;
+    pthread_t ki_dw;
+    if (pthread_create(&ki_dw, NULL, ki_deathwatch, NULL) != 0)
+        return ki_fail("deathwatch");
+    pthread_detach(ki_dw);
 
     /* Nothing in here may propagate back to the caller's mount tree. */
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
