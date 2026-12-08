@@ -169,6 +169,9 @@ jail alone and, without it, the control.
     tests/cli/spec.py B guide       # schema keys, --human, no network, README and page
     tests/linux/hv.py W/net B       # the guest knows it is a VM (flag, KVM clock, year)
     tests/mutants.py hv W/net       # the same without the CPUID bit: must fail
+    # only where KVM does not set the bit itself: Linux 6.8 does not (the planted
+    # bug is caught); 6.17 (pve2, 2026-12-08) reports it in KVM_GET_SUPPORTED_CPUID,
+    # so there the planted bug changes nothing and hv.py rightly still passes
 
 ### DNS (`--dns`)
 
@@ -224,7 +227,9 @@ Needs root, KVM and the serial, disk and TCP work directories under `W`.
     $R random 1                   # to random 5: 50 stops at random moments
     tests/mutants.py long W 0     # to 8: nine planted bugs, one at a time
     # on a loaded host 5 (console) may not fit: build its copy in one step,
-    # then run `tests/long/run.py W COPY console` in the next; it must FAIL
+    # then run `tests/long/run.py W COPY console` in the next; it must FAIL.
+    # On a slow CPU (pve2's i5-13400T) console itself, unmodified, passes 30 s:
+    # there 5 cannot be judged; run it where the unmodified console passes
 
     $R soak                       # NOT under 30 s: one guest for 11 minutes,
                                   # then 2,000 connections (about 12 minutes)
