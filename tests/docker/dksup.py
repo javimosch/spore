@@ -108,7 +108,10 @@ def attempt(work, sup, image, todo, ram="2048", timeout_ms="24000", limit=22):
             why = str(e)
         finally:
             dwork.VM = real
-        rep = json.load(open(d + "/report.json")) if os.path.exists(d + "/report.json") else None
+        # under --isolate the report is created empty before the run (to be
+        # bound into the jail): a run stopped early leaves it empty, not absent
+        path = d + "/report.json"
+        rep = json.load(open(path)) if os.path.exists(path) and os.path.getsize(path) > 0 else None
     return why, rep, bytes(vm_box[0].buf)
 
 def debugfs(image, command):
