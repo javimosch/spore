@@ -119,6 +119,13 @@ v0.1.1 binary fails every case (the control).
 
     tests/iso/staging.sh B W end     # then: fail, term, kill, group
 
+Isolation's properties, read from outside the process that holds the guest
+(no_new_privs, seccomp, capabilities, environment, inherited descriptors, the
+host's files and root). `off` is the control: every check must see the
+unconfined process.
+
+    tests/iso/props.sh B W/fetched on        # then: off
+
 ### Planted bugs
 
 Each builds a copy of the repo with one bug; a named case must fail.
@@ -127,9 +134,10 @@ Each builds a copy of the repo with one bug; a named case must fail.
     tests/mutants.py disk 0 3     # then 3 6, 6 9, 9 12, 12 15, 15 17
     tests/mutants.py serial 0 3   # then 3 6, 6 9, 9 12
     tests/mutants.py mdisk W/fetched 0 1   # one at a time, up to 7 8: several disks
+    tests/mutants.py iso W/fetched 0 1     # one at a time, up to 6 7: isolation
     tests/mutants.py leak W/net frames    # also: trace, canary (spore run with --isolate off), blocked (isolation on: canary silent)
 
-17 network bugs, 17 disk, 8 several-disk (each must fail its `mdisk.sh` case), 12 serial, and a planted leak that connects without
+17 network bugs, 17 disk, 8 several-disk (each must fail its `mdisk.sh` case), 7 isolation (each must fail `props.sh on`), 12 serial, and a planted leak that connects without
 `--tcp-allow`, which three checks must each see. The leaks connect only to
 127.0.0.1.
 

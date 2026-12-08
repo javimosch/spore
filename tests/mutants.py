@@ -8,6 +8,7 @@ usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
        mutants.py mdisk FETCHED FIRST LAST   (several disks; FETCHED from tests/fetch.sh)
+       mutants.py iso FETCHED FIRST LAST     (isolation, seen from outside by tests/iso/props.sh)
        mutants.py leak WORK frames|trace|canary|blocked
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
        mutants.py leak-unlisted WORK trace|canary
@@ -178,9 +179,20 @@ MDISK = [  # name, planted changes, mdisk.sh case, words the failure must hold
     ("refused disk leaves earlier disks open", [("vmm.src", "            for _, f := range xfds { _ = kh_close(f) }\n", "")], "leak on", "FAIL refused disk"),
 ]
 
-def mdisk_bugs(fetched, first, last):
-    """Each planted bug must make its mdisk.sh case fail with the named words."""
-    for name, changes, case, words in MDISK[first:last]:
+ISO = [  # name, planted changes, props.sh case, words the failure must hold
+    ("environment not scrubbed", [("bridge/iso.h", "    ki_scrub_env();\n\n#ifdef", "\n#ifdef")], "on", "FAIL confinement"),
+    ("inherited descriptors kept", [("bridge/iso.h", '    if (syscall(SYS_close_range, 3, ~0u, 0) != 0 && errno != ENOSYS)\n        return ki_fail("close_range");\n', "")], "on", "FAIL confinement"),
+    ("root not switched", [("bridge/iso.h", '    if (syscall(SYS_pivot_root, ".", ".oldroot") != 0) return ki_fail("pivot_root");\n    if (umount2("/.oldroot", MNT_DETACH) != 0) return ki_fail("umount old root");\n', "")], "on", "FAIL confinement"),
+    ("old root left mounted", [("bridge/iso.h", '    if (umount2("/.oldroot", MNT_DETACH) != 0) return ki_fail("umount old root");\n    rmdir("/.oldroot");\n', "")], "on", "FAIL confinement"),
+    ("capabilities kept", [("bridge/iso.h", '    if (syscall(SYS_capset, &hdr, capd) != 0) return ki_fail("capset");\n', "")], "on", "FAIL confinement"),
+    ("no_new_privs not set", [("bridge/iso.h", '    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return ki_fail("no_new_privs");\n', "")], "on", "FAIL"),
+    ("seccomp not installed", [("bridge/iso.h", "    return ki_seccomp_install();", "    return 0;")], "on", "FAIL confinement"),
+]
+
+def mdisk_bugs(fetched, first, last, table=None, script="tests/linux/mdisk.sh", kind="mdisk"):
+    """Each planted bug must make its case of the script fail with the named words."""
+    table = MDISK if table is None else table
+    for name, changes, case, words in table[first:last]:
         with tempfile.TemporaryDirectory() as d:
             (f, old, new), more = changes[0], changes[1:]
             try:
@@ -189,15 +201,15 @@ def mdisk_bugs(fetched, first, last):
                 print("MISSED  %-44s %s" % (name, e))
                 sys.exit(1)
             try:
-                r = subprocess.run(["bash", "tests/linux/mdisk.sh", d + "/out", fetched] + case.split(), cwd=t, capture_output=True, text=True, timeout=24)
+                r = subprocess.run(["bash", script, d + "/out", fetched] + case.split(), cwd=t, capture_output=True, text=True, timeout=24)
                 fails = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAIL")]
                 ok = r.returncode != 0 and fails and fails[0].startswith(words)
             except subprocess.TimeoutExpired:
-                r, fails, ok = subprocess.CompletedProcess([], -9), ["(mdisk.sh did not end in 24 s: the case does not bound its run)"], False
+                r, fails, ok = subprocess.CompletedProcess([], -9), ["(%s did not end in 24 s: the case does not bound its run)" % script], False
             print("%-7s %-44s %s" % ("caught" if ok else "MISSED", name, (fails or ["exit %d, no FAIL line" % r.returncode])[0][:120]))
             if not ok:
                 sys.exit(1)
-    print("%d caught (mdisk mutants %d to %d of %d)" % (len(MDISK[first:last]), first, min(last, len(MDISK)) - 1, len(MDISK)))
+    print("%d caught (%s mutants %d to %d of %d)" % (len(table[first:last]), kind, first, min(last, len(table)) - 1, len(table)))
     sys.exit(0)
 
 # one shape for all three: name, file, original, planted, test script, group, case
@@ -375,6 +387,8 @@ def linux_bugs(work, first, last):
             print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, text[:200]))
     sys.exit(0 if done and all(done) else 1)
 
+if sys.argv[1] == "iso":
+    mdisk_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), ISO, "tests/iso/props.sh", "iso")
 if sys.argv[1] == "mdisk":
     mdisk_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
 if sys.argv[1] == "leak":
