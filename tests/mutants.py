@@ -8,7 +8,7 @@ usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
        mutants.py mdisk FETCHED FIRST LAST   (several disks; FETCHED from tests/fetch.sh)
-       mutants.py cli FIRST LAST             (command line, checked by tests/cli/spec.py errors)
+       mutants.py cli FIRST LAST             (command line and its limits, checked by tests/cli/spec.py errors)
        mutants.py iso FETCHED FIRST LAST     (isolation, seen from outside by tests/iso/props.sh)
        mutants.py leak WORK frames|trace|canary|blocked
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
@@ -195,6 +195,8 @@ CLI = [  # name, planted changes, spec.py group, words the failure must hold
     ("--isolate takes any value", [("main.src", '            if val != "on" && val != "off" { refuse(out, "usage", "--isolate takes on or off") }\n', "")], "errors", "FAIL"),
     ("host-egress flags allowed under isolation", [("main.src", '        if iso_state == "on" { refuse(out, "usage", "--tcp-allow, --net-public and --dns reach the host network, so they need --isolate off") }\n', "")], "errors", "FAIL"),
     ("isolation off by default", [("main.src", 'var iso_state = "on"', 'var iso_state = "off"')], "errors", "FAIL"),
+    ("command line length unchecked", [("vmm.src", '    if len(cfg.cmdline) > k.cmdline_max || len(cfg.cmdline) > 2047 { res = blank("usage", "command line too long")  return }\n', "")], "errors", "FAIL"),
+    ("memory upper bound removed", [("vmm.src", "if cfg.ram < 0x2000000 || cfg.ram > 0xc0000000 {", "if cfg.ram < 0x2000000 {")], "errors", "FAIL"),
     ("unknown option accepted", [("main.src", '        else if a[i] != "--report" { refuse(out, "usage", "unknown option " + a[i]) }\n', "")], "errors", "FAIL"),
 ]
 

@@ -131,14 +131,16 @@ unconfined process.
 Each builds a copy of the repo with one bug; a named case must fail.
 
     tests/mutants.py net 0 2      # in pairs up to 6 8, then 8 12, 12 16, 16 17
+    # on a loaded host, one at a time; if one still passes 30 s (4 did at load 7),
+    # build its copy in one step and run tests/test.py COPY frames in the next
     tests/mutants.py disk 0 3     # then 3 6, 6 9, 9 12, 12 15, 15 17
     tests/mutants.py serial 0 3   # then 3 6, 6 9, 9 12
     tests/mutants.py mdisk W/fetched 0 1   # one at a time, up to 7 8: several disks
     tests/mutants.py iso W/fetched 0 1     # one at a time, up to 7 8: isolation
-    tests/mutants.py cli 0 4               # command line, no guest
+    tests/mutants.py cli 0 3               # then 3 6: command line and its limits, no guest
     tests/mutants.py leak W/net frames    # also: trace, canary (spore run with --isolate off), blocked (isolation on: canary silent)
 
-17 network bugs, 17 disk, 8 several-disk (each must fail its `mdisk.sh` case), 8 isolation (each must fail `props.sh on`), 4 command-line (each must fail `tests/cli/spec.py errors`), 12 serial, and a planted leak that connects without
+17 network bugs, 17 disk, 8 several-disk (each must fail its `mdisk.sh` case), 8 isolation (each must fail `props.sh on`), 6 command-line (each must fail `tests/cli/spec.py errors`), 12 serial, and a planted leak that connects without
 `--tcp-allow`, which three checks must each see. The leaks connect only to
 127.0.0.1.
 

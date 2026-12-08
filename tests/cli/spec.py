@@ -111,6 +111,8 @@ def errors():
             ("timeout", run("hang", "--timeout-ms", "300"), 105, "timeout"), ("output limit", run("flood", "--max-output", "100"), 96, "output_limit"),
             ("guest panic", run("panic"), 97, "guest_panic"), ("guest ends early", run("rebootonly", "--expect-file", d + "/expect"), 98, "guest_error"),
             ("guest shutdown", run("triple"), 99, "guest_shutdown"), ("wild write", run("wild"), 91, "bad_memory"),
+            ("memory above the limit", run("regs", "--ram-mib", "3073"), 80, "invalid_argument"),
+            ("command line too long", run("regs", "--cmdline", "x" * 2048), 80, "invalid_argument"),
             ("isolate neither on nor off", run("regs", "--isolate", "maybe"), 80, "invalid_argument"),
             ("host egress under isolation", run("regs", "--net", "on", "--tcp-allow", "192.0.2.1:1=127.0.0.1:1"), 80, "invalid_argument"),
             ("host egress under explicit isolation", run("regs", "--isolate", "on", "--net", "on", "--net-public", "on"), 80, "invalid_argument"),
@@ -144,6 +146,11 @@ def errors():
             # isolation is the default, and the report says so
             if r.get("isolation") != "on":
                 die("success %r without --isolate: report isolation %r, want on" % (args[-3:], r.get("isolation")))
+        # the limits themselves are accepted (the controls for the two refusals above)
+        for what, more in (("3072 MiB", ["--ram-mib", "3072"]), ("a 2047-byte command line", ["--cmdline", "y" * 2047])):
+            code, out, err = spore(run("regs", "--expect-file", d + "/expect", *more))
+            if code == 80:
+                die("%s must be accepted: %r" % (what, err[:200]))
         # the control for the egress refusal: the same flags with --isolate off pass the parser
         code, out, err = spore(run("regs", "--isolate", "off", "--net", "on", "--tcp-allow", "192.0.2.1:1=127.0.0.1:1", "--device", d + "/none"))
         if code != 94:
