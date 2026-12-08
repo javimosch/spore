@@ -111,6 +111,9 @@ def errors():
             ("timeout", run("hang", "--timeout-ms", "300"), 105, "timeout"), ("output limit", run("flood", "--max-output", "100"), 96, "output_limit"),
             ("guest panic", run("panic"), 97, "guest_panic"), ("guest ends early", run("rebootonly", "--expect-file", d + "/expect"), 98, "guest_error"),
             ("guest shutdown", run("triple"), 99, "guest_shutdown"), ("wild write", run("wild"), 91, "bad_memory"),
+            ("isolate neither on nor off", run("regs", "--isolate", "maybe"), 80, "invalid_argument"),
+            ("host egress under isolation", run("regs", "--net", "on", "--tcp-allow", "192.0.2.1:1=127.0.0.1:1"), 80, "invalid_argument"),
+            ("host egress under explicit isolation", run("regs", "--isolate", "on", "--net", "on", "--net-public", "on"), 80, "invalid_argument"),
         ]
         for what, args, want, kind in cases:
             if os.path.exists(rep):
@@ -121,6 +124,10 @@ def errors():
             b = error_line(code, out, err, what)
             if b["type"] != kind:
                 die("%s: type %s, want %s" % (what, b["type"], kind))
+            if what.startswith("host egress") and "--isolate off" not in b.get("message", ""):
+                die("%s: refused for another reason: %r" % (what, b.get("message")))
+            if what.startswith("isolate neither") and "--isolate" not in b.get("message", ""):
+                die("%s: refused for another reason: %r" % (what, b.get("message")))
             if want < 91 and want != 86 and out:
                 die("%s: a refused start wrote to stdout: %r" % (what, out[:100]))
             if "--report" in args and want != 86 and args[args.index("--report") + 1] == rep and os.path.exists(rep):
@@ -134,6 +141,15 @@ def errors():
             r = json.load(open(rep)) if code == 0 else {}
             if code != 0 or err or out != b"PASS\n" or r.get("ok") is not True or r.get("exit_code") != 0:
                 die("success %r: exit %d stderr %r stdout %r" % (args[-3:], code, err[:200], out[:80]))
+            # isolation is the default, and the report says so
+            if r.get("isolation") != "on":
+                die("success %r without --isolate: report isolation %r, want on" % (args[-3:], r.get("isolation")))
+        # the control for the egress refusal: the same flags with --isolate off pass the parser
+        code, out, err = spore(run("regs", "--isolate", "off", "--net", "on", "--tcp-allow", "192.0.2.1:1=127.0.0.1:1", "--device", d + "/none"))
+        if code != 94:
+            die("host egress with --isolate off must get past the parser: exit %d %r" % (code, err[:200]))
+        if json.load(open(rep)).get("isolation") != "off":
+            die("--isolate off: report does not say off")
         # every example in the guide is accepted by the parser: with real files and
         # no KVM device it must get as far as "cannot set up the machine"
         # the guide's rule for success, checked both ways

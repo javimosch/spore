@@ -8,6 +8,7 @@ usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
        mutants.py mdisk FETCHED FIRST LAST   (several disks; FETCHED from tests/fetch.sh)
+       mutants.py cli FIRST LAST             (command line, checked by tests/cli/spec.py errors)
        mutants.py iso FETCHED FIRST LAST     (isolation, seen from outside by tests/iso/props.sh)
        mutants.py leak WORK frames|trace|canary|blocked
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
@@ -186,8 +187,33 @@ ISO = [  # name, planted changes, props.sh case, words the failure must hold
     ("old root left mounted", [("bridge/iso.h", '    if (umount2("/.oldroot", MNT_DETACH) != 0) return ki_fail("umount old root");\n    rmdir("/.oldroot");\n', "")], "on", "FAIL confinement"),
     ("capabilities kept", [("bridge/iso.h", '    if (syscall(SYS_capset, &hdr, capd) != 0) return ki_fail("capset");\n', "")], "on", "FAIL confinement"),
     ("no_new_privs not set", [("bridge/iso.h", '    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return ki_fail("no_new_privs");\n', "")], "on", "FAIL"),
+    ("isolation skipped, report still says on", [("main.src", "    if iso_state == \"on\" {\n        bad := enter_isolation(cfg, out)", "    if false {\n        bad := enter_isolation(cfg, out)")], "on", "FAIL confinement"),
     ("seccomp not installed", [("bridge/iso.h", "    return ki_seccomp_install();", "    return 0;")], "on", "FAIL confinement"),
 ]
+
+CLI = [  # name, planted changes, spec.py group, words the failure must hold
+    ("--isolate takes any value", [("main.src", '            if val != "on" && val != "off" { refuse(out, "usage", "--isolate takes on or off") }\n', "")], "errors", "FAIL"),
+    ("host-egress flags allowed under isolation", [("main.src", '        if iso_state == "on" { refuse(out, "usage", "--tcp-allow, --net-public and --dns reach the host network, so they need --isolate off") }\n', "")], "errors", "FAIL"),
+    ("isolation off by default", [("main.src", 'var iso_state = "on"', 'var iso_state = "off"')], "errors", "FAIL"),
+    ("unknown option accepted", [("main.src", '        else if a[i] != "--report" { refuse(out, "usage", "unknown option " + a[i]) }\n', "")], "errors", "FAIL"),
+]
+
+def cli_bugs(first, last):
+    """Each planted bug must make tests/cli/spec.py fail (no guest needed for most)."""
+    for name, changes, group, words in CLI[first:last]:
+        with tempfile.TemporaryDirectory() as d:
+            (f, old, new), more = changes[0], changes[1:]
+            t = copy_with(d, f, old, new, more)
+            try:
+                r = subprocess.run([sys.executable, "-B", "tests/cli/spec.py", d + "/out", group], cwd=t, capture_output=True, text=True, timeout=20)
+                fails = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAIL")]
+                ok = r.returncode != 0 and bool(fails) and fails[0].startswith(words)
+            except subprocess.TimeoutExpired:
+                fails, ok = ["(spec.py did not end in 20 s)"], False
+            print("%-7s %-44s %s" % ("caught" if ok else "MISSED", name, (fails or ["no FAIL line"])[0][:140]))
+            if not ok:
+                sys.exit(1)
+    sys.exit(0)
 
 def mdisk_bugs(fetched, first, last, table=None, script="tests/linux/mdisk.sh", kind="mdisk"):
     """Each planted bug must make its case of the script fail with the named words."""
@@ -387,6 +413,8 @@ def linux_bugs(work, first, last):
             print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, text[:200]))
     sys.exit(0 if done and all(done) else 1)
 
+if sys.argv[1] == "cli":
+    cli_bugs(int(sys.argv[2]), int(sys.argv[3]))
 if sys.argv[1] == "iso":
     mdisk_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), ISO, "tests/iso/props.sh", "iso")
 if sys.argv[1] == "mdisk":
