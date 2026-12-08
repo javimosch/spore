@@ -2,7 +2,7 @@
 // help, help-json and guide are written from the same tables below, and
 // tests/cli/spec.py checks them against the parser in main.src.
 
-func version() (v) { v = "0.1.0" }
+func version() (v) { v = "0.1.1" }
 
 // "flag|value|group|what it does"; value "" means the flag takes none
 func options() (t) {
