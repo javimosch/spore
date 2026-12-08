@@ -7,6 +7,8 @@
 #                and the report's disks list holds each disk's own counters, summing
 #                to the disk_* fields (rules A-D, 2026-12-08)
 #   same on|off  the same file twice read-write is refused by the lock (exit 93, bad_disk)
+#   mixed on|off the same file read-write and read-only, in either order: exit 93,
+#                "disk is in use" (isolation once gave "Read-only file system")
 set -uo pipefail
 B=$(realpath "$1"); F=$(realpath "$2"); mode=$3; iso=${4:-on}
 case $iso in on|off) ;; *) echo "isolate must be on or off" >&2; exit 2 ;; esac
@@ -75,11 +77,21 @@ five)
   grep -q '"disks":\[\]' $t/r.json || fail "refused run: disks not empty"
   echo "PASS fifth disk refused" ;;
 same)
-  mk_initrd; img 1; echo MDISK-DONE > $t/expect
+  # a hard link: another path to the same file, so only the lock can see it
+  mk_initrd; img 1; ln $t/d1.img $t/d1-link.img; echo MDISK-DONE > $t/expect
   $B/spore $K --initrd $t/initrd.gz --cmdline "$CMD" --report $t/r.json --expect-file $t/expect --isolate $iso \
-    --disk $t/d1.img --disk $t/d1.img < /dev/null > $t/out 2>&1
+    --disk $t/d1.img --disk $t/d1-link.img < /dev/null > $t/out 2>&1
   code=$?; echo "exit $code: $(head -c 300 $t/r.json)"
-  [ $code != 0 ] && grep -q '"bad_disk"' $t/r.json || fail "rule 4: same file twice rw not refused"
+  [ $code = 93 ] && grep -q '"detail":"disk is in use: Resource temporarily unavailable"' $t/r.json || fail "rule 4: same file twice rw not refused by the lock"
   echo "PASS same file twice refused, isolate $iso" ;;
+mixed)
+  img 1
+  for order in "--disk $t/d1.img --disk-ro $t/d1.img" "--disk-ro $t/d1.img --disk $t/d1.img"; do
+    rm -f $t/r.json
+    $B/spore $K --report $t/r.json --isolate $iso $order < /dev/null > $t/out 2>&1
+    code=$?; echo "exit $code: $(grep -o '"status":"[a-z_]*","detail":"[^"]*"' $t/r.json)"
+    [ $code = 93 ] && grep -q '"detail":"disk is in use' $t/r.json || fail "same file read-write and read-only: not refused as in use ($order)"
+  done
+  echo "PASS same file read-write and read-only refused as in use, isolate $iso" ;;
 *) echo "unknown case $mode" >&2; exit 2 ;;
 esac

@@ -70,6 +70,7 @@ with its own `virtio_mmio.device=` entry):
     $L/mdisk.sh B W/fetched four on            # then: four off
     $L/mdisk.sh B W/fetched five
     $L/mdisk.sh B W/fetched same on            # then: same off
+    $L/mdisk.sh B W/fetched mixed on           # then: mixed off
 
 ### Linux, network (`W/net`)
 

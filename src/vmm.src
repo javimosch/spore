@@ -904,7 +904,13 @@ func run_guest(cfg, ring, events, replies) (res) {
     xsizes := []int{}
     for xi, xp := range cfg.xdisks {
         xfd, xsize, xrefused := open_disk(xp, cfg.xdisks_ro[xi])
-        if xrefused != "" { res = blank("bad_disk", xrefused)  return }
+        if xrefused != "" {
+            // close what is already open, so a refused run leaves no descriptor
+            if disk_fd >= 0 { _ = kh_close(disk_fd) }
+            for _, f := range xfds { _ = kh_close(f) }
+            res = blank("bad_disk", xrefused)
+            return
+        }
         xfds = append(xfds, xfd)
         xsizes = append(xsizes, xsize)
     }

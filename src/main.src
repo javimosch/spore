@@ -256,6 +256,12 @@ func main() {
         else if a[i] == "--disk" || a[i] == "--disk-ro" {
             ro := 0
             if a[i] == "--disk-ro" { ro = 1 }
+            // the same path twice with a write is what the lock refuses; say so
+            // here, because under isolation the second bind would hide the first
+            if cfg.disk != "" && val == cfg.disk && (ro == 0 || cfg.disk_ro == 0) { refuse(out, "bad_disk", "disk is in use: " + val + " is given twice and one is read-write") }
+            for xi, xp := range cfg.xdisks {
+                if val == xp && (ro == 0 || cfg.xdisks_ro[xi] == 0) { refuse(out, "bad_disk", "disk is in use: " + val + " is given twice and one is read-write") }
+            }
             if cfg.disk == "" {
                 cfg.disk = val
                 cfg.disk_ro = ro
