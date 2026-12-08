@@ -76,7 +76,7 @@ names;** the resolver and the domain's name server see every lookup.
 network namespace you made, then runs spore there without `CAP_NET_ADMIN`:
 
     tools/jail.sh --netns PID [--allow IP:PORT] [--port25] [--deny CIDR] [--dns IP] -- \
-        ./build/spore KERNEL --net on --net-public on ...
+        ./build/spore KERNEL --net on --isolate off --net-public on ...
 
 Only TCP leaves that namespace, plus UDP to the `--dns` address on port 53. Its
 exceptions are separate from spore's, and it blocks the addresses of the

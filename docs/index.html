@@ -74,8 +74,8 @@ footer{margin-top:48px;color:var(--mute);font-size:.9rem;border-top:1px solid va
 ./build/spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 reboot=k panic=-1' \
     --expect-file expected.txt --report report.json
 # with listed names and public destinations only:
-#   --net on --net-public on --dns 9.9.9.9 --dns-name example.com
-# or one listed target:  --net on --tcp-allow 192.0.2.1:9000=127.0.0.1:8000</code></pre>
+#   --net on --isolate off --net-public on --dns 9.9.9.9 --dns-name example.com
+# or one listed target:  --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:8000</code></pre>
 <p>Success needs <code>--expect-file</code>: a reboot alone exits 98.</p>
 <h2>What was checked, and where</h2>
 <p><strong>2026-12-01</strong> (a local container on one laptop, machin 0.150.0): a written list of 260 commands on the final build, with stock Ubuntu Linux 6.8 serial, disk, network and Docker checks, offline blocking and DNS tests, command-line spec checks and 88 planted bugs and leaks. 257 passed the first time; the other three passed after fixing a test race, splitting a batch that was too long, and rerunning one check with a tight time limit.</p>

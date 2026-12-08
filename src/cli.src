@@ -229,8 +229,8 @@ func guide_examples() (t) {
     t = []string{}
     t = append(t, "boot a kernel with an initramfs and no devices|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --expect-file expected.txt --report report.json")
     t = append(t, "boot with a disk|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --disk disk.img --expect-file expected.txt --report report.json")
-    t = append(t, "carry TCP to one local server|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --tcp-allow 192.0.2.1:9000=127.0.0.1:8000 --expect-file expected.txt --report report.json")
-    t = append(t, "public destinations only, with one name that resolves|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --net-public on --dns 9.9.9.9 --dns-name example.com --expect-file expected.txt --report report.json")
+    t = append(t, "carry TCP to one local server|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:8000 --expect-file expected.txt --report report.json")
+    t = append(t, "public destinations only, with one name that resolves|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --isolate off --net-public on --dns 9.9.9.9 --dns-name example.com --expect-file expected.txt --report report.json")
 }
 
 func guide_gotchas() (t) {
