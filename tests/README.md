@@ -202,6 +202,8 @@ Needs root, KVM and the serial, disk and TCP work directories under `W`.
     $R threads 0                  # then 2, 4, 6, 8: SIGTERM at each thread in turn
     $R random 1                   # to random 5: 50 stops at random moments
     tests/mutants.py long W 0     # to 8: nine planted bugs, one at a time
+    # on a loaded host 5 (console) may not fit: build its copy in one step,
+    # then run `tests/long/run.py W COPY console` in the next; it must FAIL
 
     $R soak                       # NOT under 30 s: one guest for 11 minutes,
                                   # then 2,000 connections (about 12 minutes)

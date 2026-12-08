@@ -41,11 +41,15 @@ def limits(work, build, arg):
     bad = [["--timeout-ms", "0"], ["--timeout-ms", "600001"], ["--timeout-ms", "None"], ["--max-output", "0"], ["--max-output", "67108865"],
            ["--ram-mib", "none"], ["--repeat", "none"], ["--stop-grace-ms", "none", "--stop-send", "x"], ["--stop-grace-ms", "0", "--stop-send", "x"],
            ["--stop-grace-ms", "600001", "--stop-send", "x"], ["--stop-grace-ms", "5"], ["--stop-send", ""], ["--stop-send", "x" * 4097],
-           ["--net", "on", "--dns", "9.9.9.9", "--dns-max", "none"], ["--net", "on", "--tcp-allow", "192.0.2.1:1=127.0.0.1:1", "--tcp-connect-ms", "none"]]
+           ["--net", "on", "--isolate", "off", "--dns", "9.9.9.9", "--dns-max", "none"], ["--net", "on", "--isolate", "off", "--tcp-allow", "192.0.2.1:1=127.0.0.1:1", "--tcp-connect-ms", "none"]]
     for flags in bad:
         r = subprocess.run(base + flags, capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
         if r.returncode != 80:
             fail("%r: exit %d, want 80: %r" % (flags[:3], r.returncode, r.stderr[-200:]))
+        # refused for this value, not for some other rule (such as --isolate)
+        name = flags[-2] if flags[0] == "--net" else flags[0]
+        if ('"message":"' + name).encode() not in r.stderr:
+            fail("%r: refused, but not for %s: %r" % (flags[:3], name, r.stderr[-200:]))
     for kw, code in (({"timeout": "300"}, 105), ({"output": "100"}, 96)):
         g = Guest(work, build, ready=False, **kw)
         got = g.end(10)[0]
@@ -92,7 +96,7 @@ def idle(work, build, arg):
     g = Guest(work, build)
     a = warm(g)
     def cpu():
-        f = open("/proc/%d/stat" % g.p.pid).read().rsplit(")", 1)[1].split()
+        f = open("/proc/%d/stat" % g.server()).read().rsplit(")", 1)[1].split()
         return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
     before = cpu()
     time.sleep(10)
@@ -439,12 +443,17 @@ def threads(work, build, arg):
             g = Guest(work, build, "net", tcp_flags(srv) + POLITE + ["--stop-grace-ms", "15000"])
             mark = g.start("tcpc %s 9000 %s" % (IP, plan))
             time.sleep(0.3)
-            tids = sorted(map(int, os.listdir("/proc/%d/task" % g.p.pid)))
+            pid = g.server()
+            # spore's own threads: KVM puts a kernel worker in the process
+            # (kvm-nx-lpage-recovery, PF_USER_WORKER 0x4000) that blocks every
+            # signal, so a signal aimed at it never reaches spore
+            tids = sorted(t for t in map(int, os.listdir("/proc/%d/task" % pid))
+                          if not int(open("/proc/%d/task/%d/stat" % (pid, t)).read().rsplit(")", 1)[1].split()[6]) & 0x4000)
             total = len(tids)
             if k >= total:
                 g.close()
                 break
-            tgkill(g.p.pid, tids[k], signal.SIGTERM)
+            tgkill(g.server(), tids[k], signal.SIGTERM)
             got = g.until(mark, 8).decode().strip()
             polite(g)
             if got != want:

@@ -18,7 +18,17 @@ def resident(pid, a, b):
         raw = f.read((b - a) // 4096 * 8)
     return 4 * sum(1 for i in range(7, len(raw), 8) if raw[i] & 0x80)
 
+def serving(pid):
+    """the process that holds the guest: under --isolate (the default) spore
+    is a reaper whose one child runs the guest; without isolation, spore itself"""
+    try:
+        kids = open("/proc/%d/task/%d/children" % (pid, pid)).read().split()
+    except OSError:
+        return pid
+    return int(kids[0]) if len(kids) == 1 else pid
+
 def memory(pid):
+    pid = serving(pid)
     """resident KiB of everything but guest RAM. The guest mapping starts 2 MiB
     aligned; a malloc arena merged onto its high end is counted as outside."""
     other, found, take = 0, 0, None
@@ -52,6 +62,9 @@ class Guest:
                        "--expect-file", self.d + "/expect", "--report", self.report_path]
         if kind in ("net", "both"):
             argv += ["--net", "on"]
+        # the host-egress flags need --isolate off (the command line refuses them otherwise)
+        if any(a in ("--tcp-allow", "--net-public", "--dns") for a in flags) and "--isolate" not in flags:
+            argv += ["--isolate", "off"]
         self.started = time.time()
         self.p = subprocess.Popen(argv + flags, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=preexec)
         self.buf = bytearray()
@@ -99,6 +112,9 @@ class Guest:
 
     def memory(self):
         return memory(self.p.pid)
+
+    def server(self):
+        return serving(self.p.pid)
 
     def signal(self, sig=signal.SIGTERM):
         self.p.send_signal(sig)
