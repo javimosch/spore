@@ -9,6 +9,8 @@
 #   same on|off  the same file twice read-write is refused by the lock (exit 93, bad_disk)
 #   mixed on|off the same file read-write and read-only, in either order: exit 93,
 #                "disk is in use" (isolation once gave "Read-only file system")
+#   leak on|off  a disk refused in each of 5 --repeat runs leaves fd_growth 0
+#                (v0.1.4 left 8: the disks opened before it stayed open)
 set -uo pipefail
 B=$(realpath "$1"); F=$(realpath "$2"); mode=$3; iso=${4:-on}
 case $iso in on|off) ;; *) echo "isolate must be on or off" >&2; exit 2 ;; esac
@@ -93,5 +95,13 @@ mixed)
     [ $code = 93 ] && grep -q '"detail":"disk is in use' $t/r.json || fail "same file read-write and read-only: not refused as in use ($order)"
   done
   echo "PASS same file read-write and read-only refused as in use, isolate $iso" ;;
+leak)
+  # two read-only disks (shared locks, so a leaked descriptor cannot block the
+  # next run) and a third that is refused: no descriptor may stay open per run
+  img 1; img 2; truncate -s 1000 $t/odd.img
+  $B/spore $K --report $t/r.json --isolate $iso --repeat 5 --disk-ro $t/d1.img --disk-ro $t/d2.img --disk-ro $t/odd.img < /dev/null > $t/out 2>&1
+  code=$?; echo "exit $code: $(grep -o '"status":"[a-z_]*"\|"runs":[0-9]*\|"fd_growth":-\?[0-9]*' $t/r.json | tr '\n' ' ')"
+  [ $code = 93 ] && grep -q '"runs":5' $t/r.json && grep -q '"fd_growth":0,' $t/r.json || fail "refused disk leaves descriptors open"
+  echo "PASS refused disk leaves no descriptor, isolate $iso" ;;
 *) echo "unknown case $mode" >&2; exit 2 ;;
 esac
