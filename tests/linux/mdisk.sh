@@ -19,12 +19,12 @@ nonce=$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 mk_initrd() {
   r=$t/root; mkdir -p $r/bin $r/proc $r/sys $r/dev
   cp $F/x/usr/bin/busybox $r/bin/busybox
-  for a in sh mount echo head dd ls reboot printf; do ln -s busybox $r/bin/$a; done
+  for a in sh mount echo head dd ls reboot printf cat grep; do ln -s busybox $r/bin/$a; done
   cat > $r/init <<'EOF'
 #!/bin/sh
 mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
 echo "BLOCK $(ls /sys/block | grep vd)"
-for d in vda vdb vdc vdd; do echo "R $d $(head -c 18 /dev/$d)"; done
+for d in vda vdb vdc vdd; do echo "R $d $(head -c 18 /dev/$d)"; echo "RO $d $(cat /sys/block/$d/ro)"; done
 for d in vda vdb vdc vdd; do
   if printf "W-$d-OK" | dd of=/dev/$d bs=512 seek=1 conv=fsync 2>/dev/null; then echo "WOK $d"; else echo "WFAIL $d"; fi
 done
@@ -45,16 +45,19 @@ four)
   mk_initrd; for n in 1 2 3 4; do img $n; done
   sha3=$(sha256sum < $t/d3.img); sha4=$(sha256sum < $t/d4.img)
   echo MDISK-DONE > $t/expect
-  $B/spore $K --initrd $t/initrd.gz --cmdline "$CMD" --report $t/r.json --expect-file $t/expect --isolate $iso \
+  # a good run takes about 2 s; a hang must fail inside the 30 s step
+  $B/spore $K --initrd $t/initrd.gz --cmdline "$CMD" --report $t/r.json --expect-file $t/expect --isolate $iso --timeout-ms 10000 \
     --disk $t/d1.img --disk $t/d2.img --disk-ro $t/d3.img --disk-ro $t/d4.img < /dev/null > $t/out 2>&1
   code=$?
-  tr -d '\r' < $t/out | grep -E '^(BLOCK|R |WOK|WFAIL)'
+  tr -d '\r' < $t/out | grep -E '^(BLOCK|R |RO |WOK|WFAIL)'
   echo "exit $code report: $(cat $t/r.json | head -c 400)"
   [ $code = 0 ] || fail "spore exit $code"
   o=$(tr -d '\r' < $t/out)
   i=1; for d in vda vdb vdc vdd; do
     echo "$o" | grep -q "^R $d DISK$i-$nonce" || fail "rule 1: $d does not show DISK$i"; i=$((i+1)); done
   echo "$o" | grep -q "^WOK vda" && echo "$o" | grep -q "^WOK vdb" || fail "rule 2: rw write failed in guest"
+  # the guest must be told: read-only disks show ro 1, the others ro 0
+  for x in "vda 0" "vdb 0" "vdc 1" "vdd 1"; do echo "$o" | grep -q "^RO $x\$" || fail "rule 2: guest does not see ro flag (${x% *})"; done
   echo "$o" | grep -q "^WFAIL vdc" && echo "$o" | grep -q "^WFAIL vdd" || fail "rule 2: ro write not refused in guest"
   [ "$(dd if=$t/d1.img bs=1 skip=512 count=8 2>/dev/null)" = "W-vda-OK" ] || fail "rule 2: d1 lacks write"
   [ "$(dd if=$t/d2.img bs=1 skip=512 count=8 2>/dev/null)" = "W-vdb-OK" ] || fail "rule 2: d2 lacks write"
@@ -68,11 +71,12 @@ for k in ("reads", "writes", "flushes", "io_errors", "refused", "bad_access", "i
 assert d[0]["writes"] > 0 and d[1]["writes"] > 0 and d[2]["writes"] == 0 and d[3]["writes"] == 0, d
 assert d[0]["flushes"] > 0 and d[1]["flushes"] > 0 and d[2]["flushes"] == 0 and d[3]["flushes"] == 0, d
 assert all(x["reads"] > 0 for x in d), d
+assert all(x["io_errors"] == 0 and x["bad_access"] == 0 for x in d), d
 PY
   echo "PASS four disks, isolate $iso" ;;
 five)
   for n in 1 2 3 4 5; do img $n; done
-  $B/spore $K --report $t/r.json --disk $t/d1.img --disk $t/d2.img --disk $t/d3.img --disk $t/d4.img --disk $t/d5.img < /dev/null > $t/out 2>&1
+  $B/spore $K --report $t/r.json --timeout-ms 5000 --disk $t/d1.img --disk $t/d2.img --disk $t/d3.img --disk $t/d4.img --disk $t/d5.img < /dev/null > $t/out 2>&1
   code=$?; echo "exit $code: $(head -c 300 $t/r.json 2>/dev/null) $(head -c 200 $t/out)"
   grep -q '"usage"' $t/r.json $t/out 2>/dev/null && grep -q "at most 4 disks" $t/r.json $t/out 2>/dev/null || fail "rule 3"
   grep -q '"ran_ms":[1-9]' $t/r.json 2>/dev/null && fail "rule 3: guest ran"

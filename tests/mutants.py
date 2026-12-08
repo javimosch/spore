@@ -7,6 +7,7 @@ usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py dns WORK FIRST LAST
        mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
+       mutants.py mdisk FETCHED FIRST LAST   (several disks; FETCHED from tests/fetch.sh)
        mutants.py leak WORK frames|trace|canary|blocked
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
        mutants.py leak-unlisted WORK trace|canary
@@ -165,6 +166,39 @@ DNS = [
     ("socket not closed", [("resolve.src", "        close(fd)\n", "")], "sequential", ["FAIL sequential"]),
     ("jail's udp rule missing", [("tools/jail.nft", '        meta l4proto != tcp counter reject comment "not-tcp"\n', "")], "jailed-udp", ["FAIL jailed-udp"]),
 ]
+
+MDISK = [  # name, planted changes, mdisk.sh case, words the failure must hold
+    ("extra disks on the first disk's line", [("blk.src", "func xdisk_irq(i) (n) { n = 9 + i }", "func xdisk_irq(i) (n) { n = 5 }")], "four on", "FAIL"),
+    ("extra disk window moved", [("blk.src", "func xdisk_base(i) (n) { n = 0xd0002000 + i * 0x1000 }", "func xdisk_base(i) (n) { n = 0xd0003000 + i * 0x1000 }")], "four on", "FAIL"),
+    ("extra disk read-only flag lost", [("vmm.src", "new_disk(xf, v.xd_sizes[xi], cfg.xdisks_ro[xi], v.mem, v.mem_size)", "new_disk(xf, v.xd_sizes[xi], 0, v.mem, v.mem_size)")], "four on", "FAIL"),
+    ("extra disks report the first disk's counters", [("vmm.src", "t = append(t, count_of(xi + 1, cfg.xdisks_ro[xi], d))", "t = append(t, count_of(xi + 1, cfg.xdisks_ro[xi], r.disk))")], "four on", "FAIL per-disk"),
+    ("extra disks not bound in the jail", [("iso.src", "        r = ki_bind(xp, 1 - cfg.xdisks_ro[xi])\n", "")], "four on", "FAIL"),
+    ("fifth disk accepted", [("blk.src", "func xdisk_max() (n) { n = 3 }", "func xdisk_max() (n) { n = 4 }")], "five", "FAIL rule 3"),
+    ("same path read-write and read-only let through", [("main.src", "if cfg.disk != \"\" && val == cfg.disk && (ro == 0 || cfg.disk_ro == 0)", "if false && val == cfg.disk && (ro == 0 || cfg.disk_ro == 0)")], "mixed on", "FAIL same file"),
+    ("refused disk leaves earlier disks open", [("vmm.src", "            for _, f := range xfds { _ = kh_close(f) }\n", "")], "leak on", "FAIL refused disk"),
+]
+
+def mdisk_bugs(fetched, first, last):
+    """Each planted bug must make its mdisk.sh case fail with the named words."""
+    for name, changes, case, words in MDISK[first:last]:
+        with tempfile.TemporaryDirectory() as d:
+            (f, old, new), more = changes[0], changes[1:]
+            try:
+                t = copy_with(d, f, old, new, more)
+            except SystemExit as e:
+                print("MISSED  %-44s %s" % (name, e))
+                sys.exit(1)
+            try:
+                r = subprocess.run(["bash", "tests/linux/mdisk.sh", d + "/out", fetched] + case.split(), cwd=t, capture_output=True, text=True, timeout=24)
+                fails = [l for l in (r.stdout + r.stderr).splitlines() if l.startswith("FAIL")]
+                ok = r.returncode != 0 and fails and fails[0].startswith(words)
+            except subprocess.TimeoutExpired:
+                r, fails, ok = subprocess.CompletedProcess([], -9), ["(mdisk.sh did not end in 24 s: the case does not bound its run)"], False
+            print("%-7s %-44s %s" % ("caught" if ok else "MISSED", name, (fails or ["exit %d, no FAIL line" % r.returncode])[0][:120]))
+            if not ok:
+                sys.exit(1)
+    print("%d caught (mdisk mutants %d to %d of %d)" % (len(MDISK[first:last]), first, min(last, len(MDISK)) - 1, len(MDISK)))
+    sys.exit(0)
 
 # one shape for all three: name, file, original, planted, test script, group, case
 SETS = {
@@ -341,6 +375,8 @@ def linux_bugs(work, first, last):
             print("%-7s %-36s %s" % ("caught" if ok else "MISSED", name, text[:200]))
     sys.exit(0 if done and all(done) else 1)
 
+if sys.argv[1] == "mdisk":
+    mdisk_bugs(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
 if sys.argv[1] == "leak":
     leak(sys.argv[2], sys.argv[3])
 if sys.argv[1] == "leak-unlisted":
