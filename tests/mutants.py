@@ -7,7 +7,7 @@ usage: mutants.py net|disk|serial|tcp FIRST LAST (half open)
        mutants.py dns WORK FIRST LAST
        mutants.py dns-stray WORK both|none  (a spore that also sends UDP elsewhere)
        mutants.py block WORK FIRST LAST      (WORK: tcp work directory; needs root)
-       mutants.py leak WORK frames|trace|canary
+       mutants.py leak WORK frames|trace|canary|blocked
            the leak that connects WITHOUT --tcp-allow (WORK: network work directory)
        mutants.py leak-unlisted WORK trace|canary
            the leak that connects to something NOT listed (WORK: tcp work directory)"""
@@ -219,8 +219,8 @@ def copy_with(d, f, old, new, more=()):
         raise SystemExit("did not build: " + b.stderr[-600:])
     return t
 
-def run(cmd, cwd, limit):
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=limit)
+def run(cmd, cwd, limit, env=None):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=limit, env=env)
     return r.returncode, ((r.stdout + r.stderr).strip().splitlines() or ["?"])[0]
 
 def one(m):
@@ -237,11 +237,21 @@ def leak(work, how):
     work = os.path.abspath(work)
     with tempfile.TemporaryDirectory() as d:
         t = copy_with(d, *LEAK)
+        env = None
         if how == "frames":
             cmd, want = [sys.executable, "-B", "tests/test.py", d + "/out", "frames"], "FAIL no-network-calls:"
+        elif how == "blocked":
+            # isolation on (the default): the leak must not get out
+            cmd = [sys.executable, "-B", "tests/linux/ntest.py", work, d + "/out", "canary"]
+            code, line = run(cmd, t, 27)
+            ok = code == 0 and line.startswith("PASS canary:")
+            print("%-7s planted leak, blocked by isolation: %s" % ("caught" if ok else "MISSED", line[:230]))
+            sys.exit(0 if ok else 1)
         else:
+            # the detectors are under test, so isolation must not stop the leak first
             cmd, want = [sys.executable, "-B", "tests/linux/ntest.py", work, d + "/out", how], "FAIL %s:" % how
-        code, line = run(cmd, t, 27)
+            env = dict(os.environ, NTEST_ISOLATE="off")
+        code, line = run(cmd, t, 27, env)
         word = {"frames": "network calls [", "trace": "network calls [", "canary": "A CANARY HEARD"}[how]
         ok = code != 0 and line.startswith(want) and word in line
         print("%-7s planted leak, seen by %s: %s" % ("caught" if ok else "MISSED", how, line[:230]))

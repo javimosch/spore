@@ -15,7 +15,8 @@ NET_CALLS = "socket,socketpair,connect,bind,listen,accept,accept4,sendto,sendmsg
 def sup_argv(work, sup, d, nonce, todo, extra=[], cmdline=CMDLINE):
     open(d + "/expect", "w").write("\n".join(dwork.markers(nonce, todo)) + "\n")
     return [sup + "/spore", work + "/vmlinuz", "--initrd", work + "/initramfs.gz", "--cmdline", cmdline,
-            "--report", d + "/report.json", "--expect-file", d + "/expect", "--net", "on"] + extra
+            "--report", d + "/report.json", "--expect-file", d + "/expect", "--net", "on",
+            "--isolate", os.environ.get("NTEST_ISOLATE", "on")] + extra
 
 def sup_run(work, sup, todo, extra=[], wrap=[], tag="last", limit=26, cmdline=CMDLINE):
     with tempfile.TemporaryDirectory() as d:
