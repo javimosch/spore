@@ -3,7 +3,7 @@
 cli-spec-conformance does not look at: nothing parsed is missing from help-json
 or the guide, every failure is one typed line, and what is documented is true.
 usage: spec.py BUILD [static|errors|guide]     errors needs /dev/kvm"""
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, shlex, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
@@ -142,11 +142,13 @@ def errors():
             die("a reboot without --expect-file must be guest_error: %d %r" % (code, err[:200]))
         open(d + "/initramfs.gz", "wb").write(b"\0" * 4096)
         open(d + "/disk.img", "wb").write(b"\0" * 1048576)
+        open(d + "/data.img", "wb").write(b"\0" * 1048576)
+        open(d + "/base.img", "wb").write(b"\0" * 1048576)
         examples = json.loads(about("guide"))["examples"]
         for ex in examples:
             for command in ex["do"]:
-                words = [w.strip("'") for w in command.split()][1:]
-                words = [{"vmlinuz": g("regs"), "expected.txt": d + "/expect", "initramfs.gz": d + "/initramfs.gz", "disk.img": d + "/disk.img", "report.json": rep}.get(w, w) for w in words]
+                words = shlex.split(command)[1:]
+                words = [{"vmlinuz": g("regs"), "expected.txt": d + "/expect", "initramfs.gz": d + "/initramfs.gz", "disk.img": d + "/disk.img", "data.img": d + "/data.img", "base.img": d + "/base.img", "report.json": rep}.get(w, w) for w in words]
                 code, out, err = spore(words + ["--device", d + "/none"])
                 if code != 94:
                     die("guide example %r: exit %d %r" % (ex["goal"], code, err[:300]))

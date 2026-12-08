@@ -4,9 +4,12 @@
 #                marker; writes reach files 1 and 2; writes to 3 and 4 fail in the guest
 #                and leave those files unchanged
 #   five         a fifth disk is a usage refusal (exit 80) before boot
+#                and the report's disks list holds each disk's own counters, summing
+#                to the disk_* fields (rules A-D, 2026-12-08)
 #   same on|off  the same file twice read-write is refused by the lock (exit 93, bad_disk)
 set -uo pipefail
 B=$(realpath "$1"); F=$(realpath "$2"); mode=$3; iso=${4:-on}
+case $iso in on|off) ;; *) echo "isolate must be on or off" >&2; exit 2 ;; esac
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 nonce=$(head -c6 /dev/urandom | od -An -tx1 | tr -d ' \n')
 mk_initrd() {
@@ -52,6 +55,16 @@ four)
   [ "$(dd if=$t/d1.img bs=1 skip=512 count=8 2>/dev/null)" = "W-vda-OK" ] || fail "rule 2: d1 lacks write"
   [ "$(dd if=$t/d2.img bs=1 skip=512 count=8 2>/dev/null)" = "W-vdb-OK" ] || fail "rule 2: d2 lacks write"
   [ "$(sha256sum < $t/d3.img)" = "$sha3" ] && [ "$(sha256sum < $t/d4.img)" = "$sha4" ] || fail "rule 2: ro file changed"
+  python3 - $t/r.json <<'PY' || fail "per-disk counters"
+import json, sys
+r = json.load(open(sys.argv[1])); d = r["disks"]
+assert [x["disk"] for x in d] == [0, 1, 2, 3] and [x["read_only"] for x in d] == [False, False, True, True], d
+for k in ("reads", "writes", "flushes", "io_errors", "refused", "bad_access", "irqs"):
+    assert r["disk_" + k] == sum(x[k] for x in d), k
+assert d[0]["writes"] > 0 and d[1]["writes"] > 0 and d[2]["writes"] == 0 and d[3]["writes"] == 0, d
+assert d[0]["flushes"] > 0 and d[1]["flushes"] > 0 and d[2]["flushes"] == 0 and d[3]["flushes"] == 0, d
+assert all(x["reads"] > 0 for x in d), d
+PY
   echo "PASS four disks, isolate $iso" ;;
 five)
   for n in 1 2 3 4 5; do img $n; done
@@ -59,6 +72,7 @@ five)
   code=$?; echo "exit $code: $(head -c 300 $t/r.json 2>/dev/null) $(head -c 200 $t/out)"
   grep -q '"usage"' $t/r.json $t/out 2>/dev/null && grep -q "at most 4 disks" $t/r.json $t/out 2>/dev/null || fail "rule 3"
   grep -q '"ran_ms":[1-9]' $t/r.json 2>/dev/null && fail "rule 3: guest ran"
+  grep -q '"disks":\[\]' $t/r.json || fail "refused run: disks not empty"
   echo "PASS fifth disk refused" ;;
 same)
   mk_initrd; img 1; echo MDISK-DONE > $t/expect
@@ -67,4 +81,5 @@ same)
   code=$?; echo "exit $code: $(head -c 300 $t/r.json)"
   [ $code != 0 ] && grep -q '"bad_disk"' $t/r.json || fail "rule 4: same file twice rw not refused"
   echo "PASS same file twice refused, isolate $iso" ;;
+*) echo "unknown case $mode" >&2; exit 2 ;;
 esac

@@ -19,9 +19,9 @@ func options() (t) {
     t = append(t, "--repeat|N|run|boot N times in one process, 1 to 1000, and report resource growth")
     t = append(t, "--device|PATH|run|KVM device (default /dev/kvm)")
     t = append(t, "--isolate|on or off|run|confine the spore process itself: no host filesystem, descriptors or network beyond the files a run is given (default on); host-egress network flags need off")
-    t = append(t, "--disk|FILE|disk|virtio disk, read and write, locked; repeat for up to 4 disks (the first at 0xd0000000 irq 5, then 0xd0002000 irq 9, 0xd0003000 irq 10, 0xd0004000 irq 11)")
+    t = append(t, "--disk|FILE|disk|virtio disk, read and write, locked; repeat for up to 4 disks. The guest finds each only through its own --cmdline entry: virtio_mmio.device=4K@0xd0000000:5 for the first, then 4K@0xd0002000:9, 4K@0xd0003000:10, 4K@0xd0004000:11")
     t = append(t, "--disk-ro|FILE|disk|virtio disk, read only; counts toward the 4 disks, in order with --disk")
-    t = append(t, "--net|on|network|virtio network card; alone it reaches nothing outside spore")
+    t = append(t, "--net|on|network|virtio network card; alone it reaches nothing outside spore. The guest finds it only through --cmdline virtio_mmio.device=4K@0xd0001000:6")
     t = append(t, "--pcap|FILE|network|write every frame to a capture file")
     t = append(t, "--tcp-allow|GUESTIP:PORT=HOSTIP:PORT|network|carry TCP to one listed target, numbers only; repeatable")
     t = append(t, "--tcp-connect-ms|N|network|host connect time limit, 1 to 20000 (default 3000)")
@@ -198,7 +198,8 @@ func guide_model() (t) {
     t = []string{}
     t = append(t, "process|one process, one virtual machine, one virtual CPU; it ends when the guest does, at the deadline, or on a stop request")
     t = append(t, "streams|stdin goes to the guest's serial port and the guest's serial output is stdout, byte for byte; stderr carries only the one typed error line")
-    t = append(t, "report|JSON written to --report: ok, version, exit_code, status, detail and counters")
+    t = append(t, "report|JSON written to --report: ok, version, exit_code, status, detail and counters; disk_* counters sum all disks, and disks lists each disk's own counters in command-line order")
+    t = append(t, "devices|spore tells the guest about no device: add one virtio_mmio.device=4K@ADDRESS:IRQ to --cmdline per device (network 0xd0001000:6; disks 0xd0000000:5, 0xd0002000:9, 0xd0003000:10, 0xd0004000:11, in --disk order)")
     t = append(t, "success|exit 0 needs --expect-file: every listed line appeared, in order, and then the guest asked to reboot. Without it a reboot ends as guest_error (98), because a reboot alone proves nothing")
     t = append(t, "network_default|with only --net on, spore answers ARP, ping and a UDP echo, resets TCP, and opens no socket")
     t = append(t, "network_reach|TCP leaves only to --tcp-allow targets and, with --net-public, public IPv4 addresses; names resolve only with --dns and --dns-name")
@@ -228,9 +229,10 @@ func guide_examples() (t) {
     // "goal|command|command..."; each command is checked by tests/cli/spec.py
     t = []string{}
     t = append(t, "boot a kernel with an initramfs and no devices|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --expect-file expected.txt --report report.json")
-    t = append(t, "boot with a disk|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --disk disk.img --expect-file expected.txt --report report.json")
-    t = append(t, "carry TCP to one local server|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:8000 --expect-file expected.txt --report report.json")
-    t = append(t, "public destinations only, with one name that resolves|spore vmlinuz --initrd initramfs.gz --cmdline console=ttyS0 --net on --isolate off --net-public on --dns 9.9.9.9 --dns-name example.com --expect-file expected.txt --report report.json")
+    t = append(t, "boot with a disk|spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 virtio_mmio.device=4K@0xd0000000:5' --disk disk.img --expect-file expected.txt --report report.json")
+    t = append(t, "boot with two disks, the second read-only|spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 virtio_mmio.device=4K@0xd0000000:5 virtio_mmio.device=4K@0xd0002000:9' --disk data.img --disk-ro base.img --expect-file expected.txt --report report.json")
+    t = append(t, "carry TCP to one local server|spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 virtio_mmio.device=4K@0xd0001000:6' --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:8000 --expect-file expected.txt --report report.json")
+    t = append(t, "public destinations only, with one name that resolves|spore vmlinuz --initrd initramfs.gz --cmdline 'console=ttyS0 virtio_mmio.device=4K@0xd0001000:6' --net on --isolate off --net-public on --dns 9.9.9.9 --dns-name example.com --expect-file expected.txt --report report.json")
 }
 
 func guide_gotchas() (t) {

@@ -41,7 +41,9 @@ extern "kvmbridge" {
 
 type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  xdisks []string  xdisks_ro []int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver  host Host }
 type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int  xd_fds []int  xd_sizes []int }
-type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string  ran_ms int  stop_requested bool  output_undelivered int }
+// one disk's counters, in command-line order
+type DiskCount struct { disk int  read_only bool  reads int  writes int  flushes int  io_errors int  refused int  bad_access int  irqs int }
+type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string  ran_ms int  stop_requested bool  output_undelivered int  disks []DiskCount }
 // what the main thread keeps while a guest runs
 type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  xd []Disk  net Net  socks Socks  resolver Resolver  held bool  stop_until int  ran_ms int  undelivered int  vm_before int }
 
@@ -876,7 +878,7 @@ func verdict(cfg, r) (status, detail) {
 }
 
 func blank(status, detail) (res) {
-    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0, tcp_connections: 0, tcp_resets: 0, tcp_lost_frames: 0, dns: "", ran_ms: 0, stop_requested: false, output_undelivered: 0}
+    res = Result{status: status, detail: detail, matched: 0, expected: 0, output_bytes: 0, unknown_ports: "", keyboard_commands: 0, irq_raises: 0, tail: "", disk_reads: 0, disk_writes: 0, disk_flushes: 0, disk_io_errors: 0, disk_refused: 0, disk_bad_access: 0, disk_irqs: 0, net_from_guest: 0, net_to_guest: 0, net_queue_peak: 0, net_drops: "", net_bad_access: 0, net_irqs: 0, run_growth_kib: 0, tcp_connections: 0, tcp_resets: 0, tcp_lost_frames: 0, dns: "", ran_ms: 0, stop_requested: false, output_undelivered: 0, disks: []DiskCount{}}
 }
 
 func run_guest(cfg, ring, events, replies) (res) {
@@ -936,7 +938,19 @@ func run_guest(cfg, ring, events, replies) (res) {
         destroy(v)
         free_net(r.net)
     }
-    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads + xsum(r.xd, 0), disk_writes: r.disk.writes + xsum(r.xd, 1), disk_flushes: r.disk.flushes + xsum(r.xd, 2), disk_io_errors: r.disk.io_errors + xsum(r.xd, 3), disk_refused: r.disk.refused + xsum(r.xd, 4), disk_bad_access: r.disk.bad_access + xsum(r.xd, 5), disk_irqs: r.disk.irqs + xsum(r.xd, 6), net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked, ran_ms: r.ran_ms, stop_requested: kq_count() > 0, output_undelivered: r.undelivered}
+    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads + xsum(r.xd, 0), disk_writes: r.disk.writes + xsum(r.xd, 1), disk_flushes: r.disk.flushes + xsum(r.xd, 2), disk_io_errors: r.disk.io_errors + xsum(r.xd, 3), disk_refused: r.disk.refused + xsum(r.xd, 4), disk_bad_access: r.disk.bad_access + xsum(r.xd, 5), disk_irqs: r.disk.irqs + xsum(r.xd, 6), net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked, ran_ms: r.ran_ms, stop_requested: kq_count() > 0, output_undelivered: r.undelivered, disks: disk_counts(cfg, r)}
+}
+
+// per-disk counters: disk 0 (--disk or --disk-ro first), then the extras
+func disk_counts(cfg, r) (t) {
+    t = []DiskCount{}
+    if cfg.disk == "" { return }
+    t = append(t, count_of(0, cfg.disk_ro, r.disk))
+    for xi, d := range r.xd { t = append(t, count_of(xi + 1, cfg.xdisks_ro[xi], d)) }
+}
+
+func count_of(i, ro, d) (c) {
+    c = DiskCount{disk: i, read_only: ro == 1, reads: d.reads, writes: d.writes, flushes: d.flushes, io_errors: d.io_errors, refused: d.refused, bad_access: d.bad_access, irqs: d.irqs}
 }
 
 // disk counters summed over the extra disks (the report keeps one set)
