@@ -64,6 +64,13 @@ initramfs-does-not-fit`
     $L/dtest.py W/disk B kill 0 2              # then 2 4, ... 18 20: 20 trials
     $L/dtest.py W/disk B rounds 1              # 20 times: 20 two-boot rounds
 
+Several disks (rules in the script's header; the guest is told about each disk
+with its own `virtio_mmio.device=` entry):
+
+    $L/mdisk.sh B W/fetched four on            # then: four off
+    $L/mdisk.sh B W/fetched five
+    $L/mdisk.sh B W/fetched same on            # then: same off
+
 ### Linux, network (`W/net`)
 
     $L/nref.py W/net full 1              # then: full 2, short 1, short 2
