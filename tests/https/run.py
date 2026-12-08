@@ -15,10 +15,13 @@ import types
 def load(name, path):
     """the DNS test network, without running its cases"""
     source = open(path).read()
-    assert source.endswith("\nmain()\n")
+    if source.endswith("\nmain()\n"):
+        source = source[:-len("main()\n")]
+    else:   # guarded: under its own module name main() does not run
+        assert source.endswith('\nif __name__ == "__main__":\n    main()\n')
     m = types.ModuleType(name)
     m.__file__ = path
-    exec(compile(source[:-len("main()\n")], path, "exec"), m.__dict__)
+    exec(compile(source, path, "exec"), m.__dict__)
     return m
 sys.path.insert(0, os.path.join(tests, "linux"))
 N = load("dnsnet", tests + "/dns/net.py")

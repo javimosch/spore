@@ -327,7 +327,7 @@ def privilege(net, work, build, layers):
     if r.returncode == 0 or "not permitted" not in r.stderr or net.counters() != before or not before:
         sys.exit("FAIL privilege: the rules could be changed: %d %r" % (r.returncode, r.stderr))
     print("ok privilege: started with no CAP_NET_ADMIN; changing the rules fails (Operation not permitted)")
-    base = [build + "/spore", work + "/vmlinuz", "--initrd", work + "/initramfs.gz", "--report"]
+    base = [build + "/spore", work + "/vmlinuz", "--initrd", work + "/initramfs.gz", "--isolate", "off", "--report"]
     def refused(name, argv, words, report, want=80):
         r = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
         text = r.stderr + (open(report).read() if os.path.exists(report) else "")
