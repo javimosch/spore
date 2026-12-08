@@ -8,7 +8,7 @@ calls: a guest with its own kernel, a network reach you list, and a command line
 made for scripts and programs. The pair to `cell`: **cell shares the host's kernel; spore
 brings its own.**
 
-> **Status: early (`0.1.1`). No security claim yet:** spore is
+> **Status: early (`0.1.2`). No security claim yet:** spore is
 > not a proven isolation boundary, has had no security review and was not tested
 > against a hostile guest. Do not rely on it to contain untrusted code.
 
