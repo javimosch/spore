@@ -43,7 +43,7 @@ type Config struct { device string  image bytes  initrd string  initrd_size int 
 type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int }
 type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string  ran_ms int  stop_requested bool  output_undelivered int }
 // what the main thread keeps while a guest runs
-type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks  resolver Resolver  held bool  stop_until int  ran_ms int  undelivered int }
+type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks  resolver Resolver  held bool  stop_until int  ran_ms int  undelivered int  vm_before int }
 
 func zero_page() (n) { n = 0x10000 }
 func cmdline_at() (n) { n = 0x20000 }
@@ -302,6 +302,9 @@ func window_of(dev) (base) {
 
 func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
     kt_enter(0, run)
+    // started: the thread's stack and its first allocations exist now, so the
+    // main thread can take its address-space baseline after them (spore-ym9)
+    replies <- 0
     go_on := true
     unheard := 0
     for go_on && kt_stopping(0) == 0 {
@@ -614,7 +617,7 @@ func net_work(v, r0, events) (r) {
 }
 
 func execute(cfg, v, uart, events, replies, seen) (r) {
-    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap), socks: cfg.socks, resolver: cfg.resolver, held: false, stop_until: 0, ran_ms: 0, undelivered: 0}
+    r = Run{uart: uart, status: "", detail: "", matched: 0, sent: 0, line_len: 0, tail_len: 0, buf_len: 0, kbd: 0, cut: 0, disk: new_disk(v.disk_fd, v.disk_size, cfg.disk_ro, v.mem, v.mem_size), net: new_net(v.mem, v.mem_size, cfg.pcap), socks: cfg.socks, resolver: cfg.resolver, held: false, stop_until: 0, ran_ms: 0, undelivered: 0, vm_before: 0}
     if cfg.allow != 0 {
         r.net.allow = cfg.allow
         r.net.tcp = tcp_table()
@@ -639,6 +642,8 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
     buf := h.buf
     line := alloc(line_max() + 1)
     go vcpu_thread(v.fd, v.run, v.run_size, has_disk, has_net, events, replies)
+    <-replies
+    r.vm_before = vm_size_kib()
     started := now_ms()
     deadline := 0
     if cfg.timeout_ms >= 0 { deadline = started + cfg.timeout_ms }
@@ -863,10 +868,11 @@ func run_guest(cfg, ring, events, replies) (res) {
         return
     }
     seen := make(map[int]int)
-    before := vm_size_kib()
     r := execute(cfg, v, new_uart(ring), events, replies, seen)
-    // what serving this guest added to our address space (a flood must not)
-    growth := vm_size_kib() - before
+    // what serving this guest added to our address space (a flood must not),
+    // counted from after the vCPU thread started: glibc may give a new thread
+    // a fresh stack and malloc arena, once, which is not the run's growth
+    growth := vm_size_kib() - r.vm_before
     drops := drop_list(r.net)
     looked := dns_report(r.net.dns)
     status, detail := verdict(cfg, r)

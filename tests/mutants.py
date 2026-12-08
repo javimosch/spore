@@ -43,6 +43,7 @@ NET = [  # name, file, original, planted, group, case that must fail
  ("guest address check removed", "netdev.src", "if net_in_ram(d, addr, length) == false {", "if false {", "device", "tx-buffer-outside-ram"),
  ("transmit used-ring wrong", "netdev.src", "d.tx = complete(d, d.tx, first, 0)", "d.tx = complete(d, d.tx, first + 1, 0)", "device", "split-buffers"),
  ("receive interrupt not raised", "netdev.src", "        d.to_guest = d.to_guest + 1\n        d.int_status = d.int_status | 1\n", "        d.to_guest = d.to_guest + 1\n", "device", "receive-interrupt"),
+ ("memory kept per guest frame", "netdev.src", "            d = capture_frame(d, d.frame_in, n)\n", "            d = capture_frame(d, d.frame_in, n)\n            poke_u8(alloc(4096), 0, 1)\n", "flood", "flood"),
 ]
 EARLY = ("                    r.disk = reg_write(r.disk, mmio_off, mmio_size & 15, payload)\n",
          "                    if mmio_off == 0x50 {\n                        r.disk.int_status = 1\n                        r = disk_line(v, r)\n                    }\n"

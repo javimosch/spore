@@ -106,12 +106,12 @@ enough-memory disk-full damaged-data deadline-with-container`, then `recover`
 
 Each builds a copy of the repo with one bug; a named case must fail.
 
-    tests/mutants.py net 0 2      # in pairs up to 6 8, then 8 12, 12 16
+    tests/mutants.py net 0 2      # in pairs up to 6 8, then 8 12, 12 16, 16 17
     tests/mutants.py disk 0 3     # then 3 6, 6 9, 9 12, 12 15, 15 17
     tests/mutants.py serial 0 3   # then 3 6, 6 9, 9 12
     tests/mutants.py leak W/net frames    # also: trace, canary (spore run with --isolate off), blocked (isolation on: canary silent)
 
-16 network bugs, 17 disk, 12 serial, and a planted leak that connects without
+17 network bugs, 17 disk, 12 serial, and a planted leak that connects without
 `--tcp-allow`, which three checks must each see. The leaks connect only to
 127.0.0.1.
 
