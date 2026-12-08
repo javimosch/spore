@@ -30,6 +30,10 @@ func enter_isolation(cfg, report_path) (bad) {
         r = ki_bind(cfg.disk, rw)
         if r < 0 { bad = "isolation setup (" + ki_where() + "): disk: " + kh_error(r)  return }
     }
+    for xi, xp := range cfg.xdisks {
+        r = ki_bind(xp, 1 - cfg.xdisks_ro[xi])
+        if r < 0 { bad = "isolation setup (" + ki_where() + "): disk " + str(xi+1) + ": " + kh_error(r)  return }
+    }
     r = ki_bind(cfg.device, 1)
     if r < 0 { bad = "isolation setup (" + ki_where() + "): device: " + kh_error(r)  return }
 

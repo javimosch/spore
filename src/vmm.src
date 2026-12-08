@@ -39,11 +39,11 @@ extern "kvmbridge" {
     fn ki_finish() int
 }
 
-type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver  host Host }
-type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int }
+type Config struct { device string  image bytes  initrd string  initrd_size int  cmdline string  ram int  timeout_ms int  max_output int  expect []string  disk string  disk_ro int  xdisks []string  xdisks_ro []int  net int  pcap string  allow int  lose int  iss int  socks Socks  resolver Resolver  host Host }
+type VM struct { kvm int  vm int  fd int  mem int  mem_size int  run int  run_size int  disk_fd int  disk_size int  disk_irq_fd int  net_irq_fd int  xd_fds []int  xd_sizes []int }
 type Result struct { status string  detail string  matched int  expected int  output_bytes int  unknown_ports string  keyboard_commands int  irq_raises int  tail string  disk_reads int  disk_writes int  disk_flushes int  disk_io_errors int  disk_refused int  disk_bad_access int  disk_irqs int  net_from_guest int  net_to_guest int  net_queue_peak int  net_drops string  net_bad_access int  net_irqs int  run_growth_kib int  tcp_connections int  tcp_resets int  tcp_lost_frames int  dns string  ran_ms int  stop_requested bool  output_undelivered int }
 // what the main thread keeps while a guest runs
-type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  net Net  socks Socks  resolver Resolver  held bool  stop_until int  ran_ms int  undelivered int  vm_before int }
+type Run struct { uart Uart  status string  detail string  matched int  sent int  line_len int  tail_len int  buf_len int  kbd int  cut int  disk Disk  xd []Disk  net Net  socks Socks  resolver Resolver  held bool  stop_until int  ran_ms int  undelivered int  vm_before int }
 
 func zero_page() (n) { n = 0x10000 }
 func cmdline_at() (n) { n = 0x20000 }
@@ -62,6 +62,7 @@ func destroy(v) {
     if v.mem != 0 { _ = kh_munmap(v.mem, v.mem_size) }
     // closing the file also drops its lock
     if v.disk_fd >= 0 { _ = kh_close(v.disk_fd) }
+    for _, xf := range v.xd_fds { if xf >= 0 { _ = kh_close(xf) } }
 }
 
 // open_disk accepts only an ordinary file, of whole sectors, that nothing else
@@ -198,7 +199,7 @@ func set_cpuid(v) (err) {
 }
 
 func create(cfg, k, initrd_at) (v, err) {
-    v = VM{kvm: -1, vm: -1, fd: -1, mem: 0, mem_size: cfg.ram, run: 0, run_size: 0, disk_fd: -1, disk_size: 0, disk_irq_fd: -1, net_irq_fd: -1}
+    v = VM{kvm: -1, vm: -1, fd: -1, mem: 0, mem_size: cfg.ram, run: 0, run_size: 0, disk_fd: -1, disk_size: 0, disk_irq_fd: -1, net_irq_fd: -1, xd_fds: []int{}, xd_sizes: []int{}}
     err = ""
     r := kh_open(cfg.device)
     if r < 0 { err = fail("open " + cfg.device, r)  return }
@@ -291,13 +292,20 @@ func ticker(events) {
 func device_at(addr, size, has_disk, has_net) (dev) {
     dev = 0
     if size < 1 || size > 8 { return }
-    if has_disk == 1 && addr >= disk_base() && addr + size <= disk_base() + disk_window() { dev = 1 }
+    // has_disk is the number of disks: disk 0, then extras at xdisk_base(i)
+    if has_disk >= 1 && addr >= disk_base() && addr + size <= disk_base() + disk_window() { dev = 1 }
+    i := 0
+    for i < has_disk - 1 {
+        if addr >= xdisk_base(i) && addr + size <= xdisk_base(i) + disk_window() { dev = 3 + i }
+        i = i + 1
+    }
     if has_net == 1 && addr >= net_base() && addr + size <= net_base() + disk_window() { dev = 2 }
 }
 
 func window_of(dev) (base) {
     base = disk_base()
     if dev == 2 { base = net_base() }
+    if dev >= 3 { base = xdisk_base(dev - 3) }
 }
 
 func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
@@ -545,6 +553,28 @@ func disk_line(v, r0) (r) {
     }
 }
 
+// extra disk i: its own line (xdisk_irq(i)), raised through the VM descriptor
+func xdisk_line(v, r0, i) (r) {
+    r = r0
+    d := r.xd[i]
+    want := 0
+    if d.int_status != 0 { want = 1 }
+    if want != d.level {
+        q := alloc(kx_const("irq.size"))
+        poke_u32(q, kx_const("irq.irq"), xdisk_irq(i))
+        poke_u32(q, kx_const("irq.level"), want)
+        rc := kh_ioctl(v.vm, kx_const("IRQ_LINE"), q)
+        free(q)
+        if rc < 0 && r.status == "" {
+            r.status = "run_error"
+            r.detail = fail("set disk interrupt line", rc)
+        }
+        d.level = want
+        if want == 1 { d.irqs = d.irqs + 1 }
+        r.xd[i] = d
+    }
+}
+
 func net_line(v, r0) (r) {
     r = r0
     want := 0
@@ -632,7 +662,11 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
     r.net = capture_start(r.net)
     has_net := cfg.net
     has_disk := 0
-    if cfg.disk != "" { has_disk = 1 }
+    if cfg.disk != "" { has_disk = 1 + len(cfg.xdisks) }
+    r.xd = []Disk{}
+    for xi, xf := range v.xd_fds {
+        r.xd = append(r.xd, new_disk(xf, v.xd_sizes[xi], cfg.xdisks_ro[xi], v.mem, v.mem_size))
+    }
     // a disk register write arrives as two events: where, then the value
     mmio_pending := false
     mmio_off := 0
@@ -743,6 +777,13 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
                         r = net_line(v, r)
                         r = net_work(v, r, events)
                     }
+                } else if r.status == "" && (mmio_size >> 4) >= 3 {
+                    xi := (mmio_size >> 4) - 3
+                    r.xd[xi] = reg_write(r.xd[xi], mmio_off, mmio_size & 15, payload)
+                    if r.xd[xi].broken != "" {
+                        r.status = "bad_device_use"
+                        r.detail = "disk " + str(xi+1) + ": " + r.xd[xi].broken
+                    } else { r = xdisk_line(v, r, xi) }
                 } else if r.status == "" {
                     r.disk = reg_write(r.disk, mmio_off, mmio_size & 15, payload)
                     if r.disk.broken != "" {
@@ -759,6 +800,10 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
                 nu, got_word := net_reg_read(r.net, payload, code & 15)
                 r.net = nu
                 value = got_word
+            } else if r.status == "" && (code >> 4) >= 3 {
+                xu, xword := reg_read(r.xd[(code >> 4) - 3], payload, code & 15)
+                r.xd[(code >> 4) - 3] = xu
+                value = xword
             } else if r.status == "" {
                 du, word := reg_read(r.disk, payload, code & 15)
                 r.disk = du
@@ -853,9 +898,19 @@ func run_guest(cfg, ring, events, replies) (res) {
         disk_fd = fd
         disk_size = size
     }
+    xfds := []int{}
+    xsizes := []int{}
+    for xi, xp := range cfg.xdisks {
+        xfd, xsize, xrefused := open_disk(xp, cfg.xdisks_ro[xi])
+        if xrefused != "" { res = blank("bad_disk", xrefused)  return }
+        xfds = append(xfds, xfd)
+        xsizes = append(xsizes, xsize)
+    }
     v, err := create(cfg, k, initrd_at)
     v.disk_fd = disk_fd
     v.disk_size = disk_size
+    v.xd_fds = xfds
+    v.xd_sizes = xsizes
     if err != "" {
         destroy(v)
         res = blank("setup_error", err)
@@ -881,5 +936,19 @@ func run_guest(cfg, ring, events, replies) (res) {
         destroy(v)
         free_net(r.net)
     }
-    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads, disk_writes: r.disk.writes, disk_flushes: r.disk.flushes, disk_io_errors: r.disk.io_errors, disk_refused: r.disk.refused, disk_bad_access: r.disk.bad_access, disk_irqs: r.disk.irqs, net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked, ran_ms: r.ran_ms, stop_requested: kq_count() > 0, output_undelivered: r.undelivered}
+    res = Result{status: status, detail: detail, matched: r.matched, expected: len(cfg.expect), output_bytes: r.sent, unknown_ports: port_list(seen), keyboard_commands: r.kbd, irq_raises: r.uart.raises, tail: "", disk_reads: r.disk.reads + xsum(r.xd, 0), disk_writes: r.disk.writes + xsum(r.xd, 1), disk_flushes: r.disk.flushes + xsum(r.xd, 2), disk_io_errors: r.disk.io_errors + xsum(r.xd, 3), disk_refused: r.disk.refused + xsum(r.xd, 4), disk_bad_access: r.disk.bad_access + xsum(r.xd, 5), disk_irqs: r.disk.irqs + xsum(r.xd, 6), net_from_guest: r.net.from_guest, net_to_guest: r.net.to_guest, net_queue_peak: r.net.peak, net_drops: drops, net_bad_access: r.net.bad_access, net_irqs: r.net.irqs, run_growth_kib: growth, tcp_connections: r.socks.opened, tcp_resets: r.socks.resets, tcp_lost_frames: r.net.lost, dns: looked, ran_ms: r.ran_ms, stop_requested: kq_count() > 0, output_undelivered: r.undelivered}
+}
+
+// disk counters summed over the extra disks (the report keeps one set)
+func xsum(xd, which) (n) {
+    n = 0
+    for _, d := range xd {
+        if which == 0 { n = n + d.reads }
+        else if which == 1 { n = n + d.writes }
+        else if which == 2 { n = n + d.flushes }
+        else if which == 3 { n = n + d.io_errors }
+        else if which == 4 { n = n + d.refused }
+        else if which == 5 { n = n + d.bad_access }
+        else { n = n + d.irqs }
+    }
 }

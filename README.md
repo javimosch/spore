@@ -35,7 +35,7 @@ a working name; trademark, domain and package names are not yet checked.
 |---|---|
 | guest | one x86-64 Linux virtual CPU booted from a bzImage, told it runs in a virtual machine (CPUID hypervisor bit), so it uses the KVM clock |
 | console | 16550 serial port: spore's stdin and stdout |
-| disk | one virtio block device, read-write (locked) or read-only |
+| disk | up to four virtio block devices (`--disk` / `--disk-ro`, repeated), each read-write (locked) or read-only; the first at 0xd0000000 irq 5, then 0xd0002000 irq 9, 0xd0003000 irq 10, 0xd0004000 irq 11 |
 | network | one virtio network card; what it reaches is below |
 
 ### Network reach: nothing unless you say so

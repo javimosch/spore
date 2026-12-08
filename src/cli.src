@@ -19,8 +19,8 @@ func options() (t) {
     t = append(t, "--repeat|N|run|boot N times in one process, 1 to 1000, and report resource growth")
     t = append(t, "--device|PATH|run|KVM device (default /dev/kvm)")
     t = append(t, "--isolate|on or off|run|confine the spore process itself: no host filesystem, descriptors or network beyond the files a run is given (default on); host-egress network flags need off")
-    t = append(t, "--disk|FILE|disk|virtio disk, read and write, locked")
-    t = append(t, "--disk-ro|FILE|disk|virtio disk, read only")
+    t = append(t, "--disk|FILE|disk|virtio disk, read and write, locked; repeat for up to 4 disks (the first at 0xd0000000 irq 5, then 0xd0002000 irq 9, 0xd0003000 irq 10, 0xd0004000 irq 11)")
+    t = append(t, "--disk-ro|FILE|disk|virtio disk, read only; counts toward the 4 disks, in order with --disk")
     t = append(t, "--net|on|network|virtio network card; alone it reaches nothing outside spore")
     t = append(t, "--pcap|FILE|network|write every frame to a capture file")
     t = append(t, "--tcp-allow|GUESTIP:PORT=HOSTIP:PORT|network|carry TCP to one listed target, numbers only; repeatable")
@@ -192,7 +192,7 @@ func help_json() (q) {
 
 // ---- the guide -------------------------------------------------------------
 func guide_what() (s) { s = "spore: a small Linux KVM virtual machine supervisor written in MFL (early pre-release, not a proven security boundary)" }
-func guide_one_liner() (s) { s = "spore boots a Linux bzImage in its own virtual machine with a serial console, an optional virtio disk and an optional virtio network card whose reach you list; the guest's console is spore's stdin and stdout, and the outcome is a JSON report plus a semantic exit code." }
+func guide_one_liner() (s) { s = "spore boots a Linux bzImage in its own virtual machine with a serial console, up to four virtio disks and an optional virtio network card whose reach you list; the guest's console is spore's stdin and stdout, and the outcome is a JSON report plus a semantic exit code." }
 
 func guide_model() (t) {
     t = []string{}

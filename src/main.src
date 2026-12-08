@@ -174,7 +174,7 @@ func main() {
         }
         fail_usage("missing --report FILE")
     }
-    cfg := Config{device: "/dev/kvm", image: read_file_bytes(a[1]), initrd: "", initrd_size: 0, cmdline: "", ram: 536870912, timeout_ms: 25000, max_output: 8388608, expect: []string{}, disk: "", disk_ro: 0, net: 0, pcap: "", allow: 0, lose: 0, iss: -1, socks: new_socks([]string{}, []int{}, 0), resolver: new_resolver("", []string{}, 0), host: new_host("", 10000)}
+    cfg := Config{device: "/dev/kvm", image: read_file_bytes(a[1]), initrd: "", initrd_size: 0, cmdline: "", ram: 536870912, timeout_ms: 25000, max_output: 8388608, expect: []string{}, disk: "", disk_ro: 0, xdisks: []string{}, xdisks_ro: []int{}, net: 0, pcap: "", allow: 0, lose: 0, iss: -1, socks: new_socks([]string{}, []int{}, 0), resolver: new_resolver("", []string{}, 0), host: new_host("", 10000)}
     stop_send := ""
     grace := -1
     repeat := 1
@@ -254,9 +254,16 @@ func main() {
         // for tests only: a known initial sequence number, so replies can be written in advance
         else if a[i] == "--tcp-test-iss" { cfg.iss = parse_int(val) & 0xffffffff }
         else if a[i] == "--disk" || a[i] == "--disk-ro" {
-            if cfg.disk != "" { refuse(out, "usage", "only one disk") }
-            cfg.disk = val
-            if a[i] == "--disk-ro" { cfg.disk_ro = 1 }
+            ro := 0
+            if a[i] == "--disk-ro" { ro = 1 }
+            if cfg.disk == "" {
+                cfg.disk = val
+                cfg.disk_ro = ro
+            } else {
+                if len(cfg.xdisks) >= xdisk_max() { refuse(out, "usage", "at most 4 disks") }
+                cfg.xdisks = append(cfg.xdisks, val)
+                cfg.xdisks_ro = append(cfg.xdisks_ro, ro)
+            }
         }
         else if a[i] == "--expect-file" {
             for _, line := range split(read_file(val), "\n") {

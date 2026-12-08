@@ -8,6 +8,11 @@ type Chain struct { raddr []int  rlen []int  waddr []int  wlen []int  rtotal int
 func disk_base() (n) { n = 0xd0000000 }
 func disk_window() (n) { n = 4096 }
 func disk_irq() (n) { n = 5 }
+// extra disks 1..3 (repeated --disk): windows after the network card's, lines
+// 9..11 (8 is the clock)
+func xdisk_base(i) (n) { n = 0xd0002000 + i * 0x1000 }
+func xdisk_irq(i) (n) { n = 9 + i }
+func xdisk_max() (n) { n = 3 }
 func queue_max() (n) { n = 256 }
 
 func new_disk(fd, size, ro, mem, ram) (d) {
