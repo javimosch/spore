@@ -155,6 +155,36 @@ static void *ki_deathwatch(void *unused) {
     return NULL;
 }
 
+/* The staging directory is made on the host's /tmp, but after pivot_root
+   neither the reaper nor the child can see it again (they share one mount
+   namespace). A janitor left outside every namespace removes it once the
+   last holder of the janitor pipe (reaper and child) is gone, however they
+   ended, SIGKILL included. Double-forked into its own session so a signal to
+   the caller's process group does not stop it; it holds no other descriptor,
+   so the caller's pipes see EOF on time. (spore-mtl) */
+static int ki_janitor(void) {
+    int jp[2];
+    if (pipe2(jp, O_CLOEXEC) != 0) return -1;
+    pid_t p = fork();
+    if (p < 0) { close(jp[0]); close(jp[1]); return -1; }
+    if (p == 0) {
+        if (fork() != 0) _exit(0);
+        setsid();
+        for (int fd = 0; fd < 1024; fd++) if (fd != jp[0]) close(fd);
+        char b;
+        for (;;) {
+            ssize_t n = read(jp[0], &b, 1);
+            if (n == 0 || (n < 0 && errno != EINTR)) break;
+        }
+        rmdir(ki_stage_dir);
+        _exit(0);
+    }
+    close(jp[0]);
+    int st;
+    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    return 0; /* jp[1] stays open in this process and everything it forks */
+}
+
 static void ki_forward(int sig) {
     if (ki_kid > 0) kill(ki_kid, sig);
 }
@@ -176,7 +206,6 @@ static void ki_reap(void) {
             if (errno == EINTR) continue;
             _exit(110);
         }
-        rmdir(ki_stage_dir);
         if (WIFEXITED(st)) _exit(WEXITSTATUS(st));
         if (WIFSIGNALED(st)) {
             signal(WTERMSIG(st), SIG_DFL);
@@ -206,6 +235,10 @@ static long long ki_begin(void) {
     /* Death pipe: the reaper holds the write end without ever writing; the
        confined child reads. EOF means the reaper is gone, however it died —
        no race, unlike PR_SET_PDEATHSIG, and no namespace-init signal quirks. */
+    snprintf(ki_stage_dir, sizeof ki_stage_dir, "/tmp/spore-iso-XXXXXX");
+    if (!mkdtemp(ki_stage_dir)) return ki_fail("mkdir staging");
+    if (ki_janitor() != 0) { int e = errno; rmdir(ki_stage_dir); errno = e; return ki_fail("janitor"); }
+
     if (pipe(ki_dp) != 0) return ki_fail("pipe");
 
     if (unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWPID) != 0)
@@ -260,8 +293,6 @@ static long long ki_begin(void) {
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
         return ki_fail("MS_PRIVATE");
 
-    snprintf(ki_stage_dir, sizeof ki_stage_dir, "/tmp/spore-iso-XXXXXX");
-    if (!mkdtemp(ki_stage_dir)) return ki_fail("mkdir staging");
     if (mount("tmpfs", ki_stage_dir, "tmpfs", MS_NOSUID | MS_NODEV, "size=32m,mode=0755") != 0)
         return ki_fail("tmpfs root");
 

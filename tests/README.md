@@ -102,6 +102,14 @@ enough-memory disk-full damaged-data deadline-with-container`, then `recover`
 (it needs the disk the deadline case left). `enough-memory` is the control for
 `too-little-memory`. After a step was cut off, run `tests/docker/idle.sh` first.
 
+### Isolation staging directory (`tests/iso`)
+
+Needs a `/tmp` of its own (a container) and `W/serial`. Each case is one run;
+none may leave a `/tmp/spore-iso-*` directory or a spore process behind. The
+v0.1.1 binary fails every case (the control).
+
+    tests/iso/staging.sh B W end     # then: fail, term, kill, group
+
 ### Planted bugs
 
 Each builds a copy of the repo with one bug; a named case must fail.
