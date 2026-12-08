@@ -77,7 +77,7 @@ class Net:
         self.dumps = []
         for name, pid, dev in (("world", self.world, "w0"), ("jail-lo", self.jail, "lo")):
             path = d + "/" + name + ".pcap"
-            p = self.start(["nsenter", "-t", str(pid), "-n", "tcpdump", "-i", dev, "-U", "--immediate-mode", "-nn", "-w", path, self.capture_filter], stderr=subprocess.PIPE)
+            p = self.start(["nsenter", "-t", str(pid), "-n", "tcpdump", "-Z", "root", "-i", dev, "-U", "--immediate-mode", "-nn", "-w", path, self.capture_filter], stderr=subprocess.PIPE)
             line = p.stderr.readline()
             if b"listening" not in line:
                 sys.exit("FAIL setup: tcpdump: %r" % line)
@@ -101,7 +101,7 @@ class Net:
         """(address, port) of every connection attempt seen on either capture"""
         seen = set()
         for path in self.dumps:
-            out = sh("tcpdump", "-r", path, "-nn", "-q", "tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn", check=False).stdout
+            out = sh("tcpdump", "-Z", "root", "-r", path, "-nn", "-q", "tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn", check=False).stdout
             for m in re.finditer(r" > (\d+\.\d+\.\d+\.\d+)\.(\d+):", out):
                 seen.add((m.group(1), int(m.group(2))))
         return seen

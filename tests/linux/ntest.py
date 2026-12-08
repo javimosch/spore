@@ -12,11 +12,20 @@ DISKARG = " virtio_mmio.device=4K@0xd0000000:5"
 LOOPBACK_PORT = 47999
 NET_CALLS = "socket,socketpair,connect,bind,listen,accept,accept4,sendto,sendmsg,sendmmsg,recvfrom,recvmsg,recvmmsg"
 
+EGRESS = ("--tcp-allow", "--net-public", "--dns")
+
+def isolate_for(extra):
+    """The host-egress flags need --isolate off (the command line refuses them
+    otherwise, exit 80); everything else runs isolated unless NTEST_ISOLATE says."""
+    if any(a in EGRESS for a in extra):
+        return "off"
+    return os.environ.get("NTEST_ISOLATE", "on")
+
 def sup_argv(work, sup, d, nonce, todo, extra=[], cmdline=CMDLINE):
     open(d + "/expect", "w").write("\n".join(dwork.markers(nonce, todo)) + "\n")
     return [sup + "/spore", work + "/vmlinuz", "--initrd", work + "/initramfs.gz", "--cmdline", cmdline,
             "--report", d + "/report.json", "--expect-file", d + "/expect", "--net", "on",
-            "--isolate", os.environ.get("NTEST_ISOLATE", "on")] + extra
+            "--isolate", isolate_for(extra)] + extra
 
 def sup_run(work, sup, todo, extra=[], wrap=[], tag="last", limit=26, cmdline=CMDLINE):
     with tempfile.TemporaryDirectory() as d:

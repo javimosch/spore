@@ -137,6 +137,9 @@ def run(name, prog, extra=["--net", "on"], cap=7, timeout_ms=3000, wrap=[]):
         os.remove(rep)
     argv = wrap + [b + "/spore", b + "/guests/prog.img", "--report", rep, "--ram-mib", "64", "--initrd", tmpfile("prog", prog.blob()),
                    "--expect-file", tmpfile("expect", b"PASS\n"), "--timeout-ms", str(timeout_ms)] + extra
+    # the host-egress flags need --isolate off (the command line refuses them otherwise)
+    if any(a in ("--tcp-allow", "--net-public", "--dns") for a in extra) and "--isolate" not in extra:
+        argv += ["--isolate", "off"]
     try:
         r = subprocess.run(argv, stdin=subprocess.PIPE, capture_output=True, timeout=cap)
     except subprocess.TimeoutExpired:

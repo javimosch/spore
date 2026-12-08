@@ -54,7 +54,7 @@ class Dns:
     def udp_sent(self):
         """[(destination, port)] of UDP packets the jail sent"""
         time.sleep(0.4)
-        out = B.sh("tcpdump", "-r", self.net.dumps[0], "-nn", "-q", "udp and src host 10.200.0.1").stdout
+        out = B.sh("tcpdump", "-Z", "root", "-r", self.net.dumps[0], "-nn", "-q", "udp and src host 10.200.0.1").stdout
         return [(m.group(1), int(m.group(2))) for m in re.finditer(r" > (\d+\.\d+\.\d+\.\d+)\.(\d+):", out)]
 
 def spore_dns(resolver=RES, names=LISTED, extra=[]):
