@@ -310,13 +310,44 @@ func window_of(dev) (base) {
     if dev >= 3 { base = xdisk_base(dev - 3) }
 }
 
-func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
+// tell the owner how many batched bytes the guest has taken since last time
+func report_used(events, used, told) (now) {
+    if used > told { events <- event(ev_used(), 0, used - told) }
+    now = used
+}
+
+// A copy of the waiting input for the vCPU thread, which is blocked on the
+// answer to a data read. Nothing is taken from the ring here. Only after a read
+// of the interrupt identity, and once per such read: a guest that never reads it
+// may count on a new edge for every byte it takes.
+func fill_batch(u0, batch) (u) {
+    u = u0
+    n := 0
+    if u.ident == 1 && (u.lcr & 0x80) == 0 && !loopback(u) {
+        u.ident = 0
+        n = u.tail - u.head
+        if n > batch_max() { n = batch_max() }
+    }
+    i := 0
+    for i < n {
+        poke_u8(batch, 8 + i, peek_u8(u.ring, (u.head + i) % ring_size()))
+        i = i + 1
+    }
+    poke_u64(batch, 0, n)
+}
+
+func vcpu_thread(fd, run, run_size, has_disk, has_net, batch, events, replies) {
     kt_enter(0, run)
     // started: the thread's stack and its first allocations exist now, so the
     // main thread can take its address-space baseline after them (spore-ym9)
     replies <- 0
     go_on := true
     unheard := 0
+    // the batch: how many bytes it has, how many the guest took, how many of
+    // those the owner knows about
+    have := 0
+    used := 0
+    told := 0
     for go_on && kt_stopping(0) == 0 {
         r := kh_ioctl(fd, kh_const("RUN"), 0)
         if kt_stopping(0) == 1 {
@@ -342,6 +373,26 @@ func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
                     for i < count {
                         at := off + i * size
                         what := (size << 24) | (port << 8)
+                        // data and line status are answered from the batch
+                        if dir != kh_const("IO_OUT") && size == 1 && used < have && (port == 0x3f8 || port == 0x3fd) {
+                            if port == 0x3f8 {
+                                poke_u8(run, at, peek_u8(batch, 8 + used))
+                                used = used + 1
+                            } else { poke_u8(run, at, 0x61) }
+                            i = i + 1
+                            continue
+                        }
+                        told = report_used(events, used, told)
+                        // Anything else ends the batch, but sending a byte does
+                        // not. Reading the interrupt identity must: a driver
+                        // does that first in every interrupt, and the data read
+                        // after it then reaches the owner, which raises a new
+                        // edge while input waits.
+                        if dir != kh_const("IO_OUT") || port != 0x3f8 {
+                            have = 0
+                            used = 0
+                            told = 0
+                        }
                         if dir == kh_const("IO_OUT") {
                             // every so many writes, wait until the owner has room:
                             // what is on its way to it stays bounded
@@ -356,6 +407,7 @@ func vcpu_thread(fd, run, run_size, has_disk, has_net, events, replies) {
                         } else {
                             events <- event(ev_in(), 0, what)
                             value := <-replies
+                            if size == 1 && port == 0x3f8 { have = peek_u64(batch, 0) }
                             if size == 1 { poke_u8(run, at, value) }
                             else if size == 2 { poke_u16(run, at, value) }
                             else { poke_u32(run, at, value) }
@@ -677,7 +729,7 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
     hs(h, hs_lost(), 0)
     buf := h.buf
     line := alloc(line_max() + 1)
-    go vcpu_thread(v.fd, v.run, v.run_size, has_disk, has_net, events, replies)
+    go vcpu_thread(v.fd, v.run, v.run_size, has_disk, has_net, h.batch, events, replies)
     <-replies
     r.vm_before = vm_size_kib()
     started := now_ms()
@@ -691,6 +743,8 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
         payload := e & 0xffffffffff
         if kind == ev_gone() {
             gone = true
+        } else if kind == ev_used() {
+            r.uart.head = r.uart.head + payload
         } else if kind >= ev_conn() && kind <= ev_writer_gone() {
             if r.net.tcp != 0 {
                 r.socks = relay_event(r.net.tcp, r.socks, kind, (e >> 40) & 0xffff, payload, events, now_ms())
@@ -748,11 +802,13 @@ func execute(cfg, v, uart, events, replies, seen) (r) {
             size := payload >> 24
             port := (payload >> 8) & 0xffff
             value := 0xffffffff
+            if port == 0x3f8 { poke_u64(h.batch, 0, 0) }
             if r.status == "" {
                 if port >= 0x3f8 && port <= 0x3ff && size == 1 {
                     u, got := uart_read(r.uart, port - 0x3f8)
                     r.uart = u
                     value = got
+                    if port == 0x3f8 { r.uart = fill_batch(r.uart, h.batch) }
                     r = update_irq(v, r, port == 0x3f8)
                 } else if port == 0x64 && size == 1 {
                     value = 0

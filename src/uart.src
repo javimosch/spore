@@ -1,12 +1,12 @@
 // A 16550A serial port, enough for Linux's 8250 driver. The state is owned by
 // one thread. Input waits in a ring until the guest reads it, so a slow guest
 // loses nothing.
-type Uart struct { ier int  lcr int  mcr int  scr int  dll int  dlm int  fifo int  thre int  level int  loop_byte int  loop_full int  ring int  head int  tail int  dropped int  raises int }
+type Uart struct { ier int  lcr int  mcr int  scr int  dll int  dlm int  fifo int  thre int  level int  loop_byte int  loop_full int  ring int  head int  tail int  dropped int  raises int  ident int }
 
 func ring_size() (n) { n = 1048576 }
 
 func new_uart(ring) (u) {
-    u = Uart{ier: 0, lcr: 0, mcr: 0, scr: 0, dll: 0, dlm: 0, fifo: 0, thre: 0, level: 0, loop_byte: 0, loop_full: 0, ring: ring, head: 0, tail: 0, dropped: 0, raises: 0}
+    u = Uart{ier: 0, lcr: 0, mcr: 0, scr: 0, dll: 0, dlm: 0, fifo: 0, thre: 0, level: 0, loop_byte: 0, loop_full: 0, ring: ring, head: 0, tail: 0, dropped: 0, raises: 0, ident: 0}
 }
 
 // input from the host
@@ -78,6 +78,7 @@ func uart_read(u0, reg) (u, value) {
     } else if reg == 2 {
         // identify, highest priority first; reading a transmit cause clears it
         value = 0x01
+        u.ident = 1
         if (u.ier & 1) != 0 && rx_ready(u) { value = 0x04 }
         else if (u.ier & 2) != 0 && u.thre == 1 {
             value = 0x02

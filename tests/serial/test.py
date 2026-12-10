@@ -74,6 +74,8 @@ if group == "cases":
     check("interrupt-identify", 0, "iir", status="ok", output=b"\nPASS\n")
     check("transmit-interrupts", 0, "irqtx", status="ok", output=b"." * 40 + b"\nPASS\n", irq_raises=lambda n: n >= 40)
     check("receive-interrupts", 0, "irqrx", send=pattern(1000), status="ok", output=b"SEND\nPASS\n")
+    for name, guest in (("batch-loopback", "batchloop"), ("batch-divisor", "batchdlab"), ("batch-fifo-clear", "batchfcr")):
+        check(name, 0, guest, send=pattern(8), status="ok", output=b"SEND\nPASS\n")
     check("slow-reader", 0, "slow", send=pattern(3000), status="ok", output=b"SEND\nPASS\n")
     check("unknown-ports", 0, "ports", status="ok", unknown_ports="0070:r1w0 0080:r0w1 0cfc:r1w0", keyboard_commands=1)
     check("panic-then-reboot", 97, "panic", expect=["x"], status="guest_panic", detail=has("Kernel panic"))

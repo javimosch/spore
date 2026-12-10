@@ -3,7 +3,7 @@
 // guest or a slow reader holds the other side back instead of filling memory.
 // A piece in hand outlives a run (--repeat): its state is in raw memory.
 
-type Host struct { st int  buf int  input chan bytes  more chan int  output chan bytes  stop_send string  stop_grace int }
+type Host struct { st int  buf int  input chan bytes  more chan int  output chan bytes  batch int  stop_send string  stop_grace int }
 
 func ev_flushed() (n) { n = 16 }
 // bytes the console may hold while the writer is busy; then the guest waits
@@ -14,6 +14,13 @@ func out_credit() (n) { n = 1024 }
 func stop_room() (n) { n = 8192 }
 // at the end of a run, how long an unread stdout may stay unread
 func drain_ms() (n) { n = 2000 }
+
+// Serial input the vCPU thread answers itself: a COPY of the next bytes in the
+// ring (the count at batch, the bytes after it). The main thread fills it while
+// the vCPU waits for the answer to a data read; the bytes leave the ring only
+// when the vCPU says it used them.
+func batch_max() (n) { n = 256 }
+func ev_used() (n) { n = 17 }
 
 func hs_input() (n) { n = 0 }
 func hs_writing() (n) { n = 8 }
@@ -28,7 +35,7 @@ func new_host(stop_send, stop_grace) (h) {
         poke_u64(st, hs_zero * 8, 0)
         hs_zero = hs_zero + 1
     }
-    h = Host{st: st, buf: alloc(out_max() + 2 * out_credit()), input: make(chan bytes), more: make(chan int), output: make(chan bytes), stop_send: stop_send, stop_grace: stop_grace}
+    h = Host{st: st, buf: alloc(out_max() + 2 * out_credit()), input: make(chan bytes), more: make(chan int), output: make(chan bytes), batch: alloc(8 + batch_max()), stop_send: stop_send, stop_grace: stop_grace}
 }
 
 func stdin_reader(input, more, events) {
