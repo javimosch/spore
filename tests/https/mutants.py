@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Planted bugs for the HTTPS checks; each must fail at its case.
-usage: mutants.py WORK NAME    NAME: insecure testca clock reset byte"""
+usage: mutants.py WORK B NAME    NAME: insecure testca clock reset byte
+B is the build directory; reset and byte build their own planted copy instead."""
 import os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -15,10 +16,10 @@ BUGS = {
 }
 
 def main():
-    work, name = os.path.abspath(sys.argv[1]), sys.argv[2]
+    work, built, name = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]
     what, edit, case, bug, words = BUGS[name]
     with tempfile.TemporaryDirectory() as d:
-        build, used = work + "/build", work
+        build, used = built, work
         if edit:
             repo = d + "/repo"
             for part in ("src", "bridge", "tests", "tools"):

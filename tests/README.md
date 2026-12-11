@@ -192,7 +192,7 @@ test guest), root and KVM. After the Linux and TCP preparation:
     H="tests/https/run.py W B"
     $H gate                         # no VM: the same curl against every server case
     $H ready                        # then: verify bulk many stream cut plaintext round
-    tests/https/mutants.py W insecure   # also: testca clock reset byte
+    tests/https/mutants.py W B insecure # also: testca clock reset byte
 
 ### TCP (`--tcp-allow`)
 
